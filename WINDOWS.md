@@ -129,3 +129,11 @@ wix build -arch x64 -b fixtures -pdbtype none fixtures\acceptance_fixture_msi.wx
 ## 应用详情已关联资源摘要
 
 138 项 Windows 核心串行、35 项模拟 UI、MSVC cargo check 与 Vue/Vite build 通过。合成核心记录确认两应用精确隔离、共享重叠保护、未观察状态与已观察历史分开、示例路径不返回；模拟 UI 验证仅显式点击读取当前登记 ID、错误跨应用行拒绝显示、切换应用清除旧资源、未知不当作零，不调用扫描或写操作。此源码尚未重新打包。
+
+## 0.1.6 V1 候选整合包（尚未完成隔离 VM 业务验收）
+
+整合最新应用详情资源清单。138 项核心、35 项模拟 UI、MSVC cargo check、Vue/Vite build、实际 MSVC release/NSIS x64 构建及 release appnest.exe --self-check/独立 D 盘隐藏 WebView2 --ui-self-check 均通过。构建未执行真实安装器或真实用户应用操作。
+
+- AppNest_0.1.6_x64-setup.exe：3557695 字节，未签名，SHA256 B9E8026626D3CA6659039A6760E7FD5565AFE96E6BA2A73BBF735D6341AF1B9C。
+- appnest.exe：15409664 字节，未签名，SHA256 6E42BE2C90FF4EB092F38061C6A5D485B6852CCAA56778A482C358770517651E。
+- VM 验收清单区分各实际业务验收的证据与已通过的合成测试；本机 Hyper-V 管理权限不可用、Windows Sandbox 可执行文件缺失，尚未连接可丢弃 Windows VM。实际安装/卸载、不同 NTFS 卷迁移与释放、正向任务/服务线索及原生业务对话框仍待验证。保留所有软件及数据，不用宿主环境做破坏性测试。

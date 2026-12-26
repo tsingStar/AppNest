@@ -9,7 +9,7 @@
 - 安装观察状态与审计（InstallSession 的 pending/completed/failed/cancelled 状态，以及 install_observations 的校验 JSON 记录）。
 
 ## 计划
-- 显式、安全的安装器流程，以及注册表/进程归因。
+- 安装器选择与启动 UI、注册表/进程归因（核心编排即 installation_flow 已实现）。
 - 内容备份与恢复。
 - 受保护卸载。
 - Junction 迁移。

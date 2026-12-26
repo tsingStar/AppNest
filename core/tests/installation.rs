@@ -215,3 +215,53 @@ fn inconsistent_audit_record_is_rejected() {
     let store = Store::open_path(&path).unwrap();
     assert!(store.installation_observation("op-check").is_err());
 }
+#[test]
+fn explicit_scope_observation_flow() {
+    use appnest_core::installation_flow::{begin_observation, finish_observation, ObservationScope};
+    use appnest_core::storage::Store;
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let selected = root.join("selected");
+    let other = root.join("other");
+    fs::create_dir(&selected).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(selected.join("a.txt"), b"a").unwrap();
+    let scope = ObservationScope::from_explicit_root(&selected, 16).unwrap();
+    let other_scope = ObservationScope::from_explicit_root(&other, 16).unwrap();
+    let mut store = Store::open(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    let pending = begin_observation(&store, &scope, "flow-1", None, 100).unwrap();
+    assert_eq!(pending.status(), "pending");
+    assert!(begin_observation(&store, &scope, "flow-1", None, 101).is_err());
+    assert!(finish_observation(&mut store, &other_scope, "flow-1", None, 200).is_err());
+    assert_eq!(store.installation_observation("flow-1").unwrap(), Some(pending));
+    fs::write(selected.join("a.txt"), b"longer").unwrap();
+    fs::write(selected.join("b.txt"), b"new").unwrap();
+    let completed = finish_observation(&mut store, &scope, "flow-1", Some("hkcu/64/test"), 200).unwrap();
+    assert_eq!(completed.status(), "completed");
+    if let InstallOutcome::Completed { changes, .. } = &completed.outcome {
+        assert_eq!(changes.len(), 2);
+    } else { panic!("expected completed observation"); }
+    assert!(finish_observation(&mut store, &scope, "flow-1", None, 201).is_err());
+    assert_eq!(store.installation_observation("flow-1").unwrap(), Some(completed));
+}
+#[test]
+fn scope_scan_failure_is_recorded_without_partial_changes() {
+    use appnest_core::installation_flow::{begin_observation, finish_observation, ObservationScope, MAX_OBSERVATION_ENTRIES};
+    use appnest_core::storage::Store;
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    assert!(ObservationScope::from_explicit_root(&root, 0).is_err());
+    assert!(ObservationScope::from_explicit_root(&root, MAX_OBSERVATION_ENTRIES + 1).is_err());
+    fs::write(root.join("a.txt"), b"a").unwrap();
+    let scope = ObservationScope::from_explicit_root(&root, 1).unwrap();
+    let mut store = Store::open(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    begin_observation(&store, &scope, "flow-fail", None, 10).unwrap();
+    fs::write(root.join("b.txt"), b"b").unwrap();
+    let failed = finish_observation(&mut store, &scope, "flow-fail", None, 20).unwrap();
+    assert!(matches!(&failed.outcome, InstallOutcome::Failed { reason, .. } if reason.contains("cap")));
+    assert_eq!(store.installation_observation("flow-fail").unwrap(), Some(failed));
+    assert!(begin_observation(&store, &scope, "baseline-fail", None, 30).is_err());
+    assert_eq!(store.installation_observation("baseline-fail").unwrap(), None);
+}

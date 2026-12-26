@@ -39,6 +39,163 @@ fn is_reparse_point(meta: &fs::Metadata) -> bool {
     }
 }
 
+/// `GetDriveTypeW` result for fixed media (a local hard disk or SSD).
+#[cfg(windows)]
+const DRIVE_FIXED: u32 = 3;
+
+// Minimal, explicit binding to the documented Win32 API. No new dependency is
+// introduced; kernel32 is a system library.
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    /// Returns the type of the drive containing `root_path_name`, which must be
+    /// a root path such as `C:\` (letter, colon, trailing backslash).
+    /// <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew>
+    fn GetDriveTypeW(root_path_name: *const u16) -> u32;
+}
+
+/// Extracts the ASCII drive letter from a `Disk` or `VerbatimDisk` prefix.
+///
+/// Rejects UNC, network, and device prefixes using path syntax only, without
+/// accessing the path.
+#[cfg(windows)]
+fn disk_prefix_letter(path: &Path) -> Result<u8, String> {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            std::path::Prefix::Disk(letter) | std::path::Prefix::VerbatimDisk(letter) => {
+                Ok(letter)
+            }
+            _ => Err(format!(
+                "scan root must be a local drive path on Windows (no UNC, network, or device prefixes): {:?}",
+                path
+            )),
+        },
+        _ => Err(format!(
+            "scan root must be a local drive path on Windows (no UNC, network, or device prefixes): {:?}",
+            path
+        )),
+    }
+}
+
+/// Rejects any Windows root whose drive is not fixed media.
+///
+/// The letter comes from path syntax only. Its type is queried with
+/// `GetDriveTypeW` and only `DRIVE_FIXED` (3) is accepted; every other or
+/// unknown type is rejected before any metadata call, so the path is never
+/// accessed for those. This is a coarse media gate, not an identity check.
+#[cfg(windows)]
+fn ensure_fixed_drive(path: &Path) -> Result<(), String> {
+    let letter = disk_prefix_letter(path)?;
+
+    // `GetDriveTypeW` requires a root path of the form `X:\`, so the buffer is
+    // exactly: drive letter, colon, backslash, nul terminator.
+    let mut root_path: [u16; 4] = [0; 4];
+    root_path[0] = u16::from(letter);
+    root_path[1] = u16::from(b':');
+    root_path[2] = u16::from(b'\\');
+    root_path[3] = 0;
+
+    // SAFETY: `root_path` is a stack-allocated, fully initialized,
+    // nul-terminated UTF-16 buffer ("X:\") of exactly 4 `u16` values that
+    // outlives this call. `as_ptr` is valid for reads until and including the
+    // terminator, and `GetDriveTypeW` neither retains the pointer nor writes
+    // through it.
+    let drive_type = unsafe { GetDriveTypeW(root_path.as_ptr()) };
+
+    if drive_type != DRIVE_FIXED {
+        return Err(format!(
+            "scan root must reside on fixed local media (GetDriveTypeW returned {}, not DRIVE_FIXED): {:?}",
+            drive_type, path
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a scan root and returns its canonical form.
+///
+/// This performs no traversal and reads no directory contents. In order it
+/// checks that the path is absolute; that on Windows it has a drive-letter
+/// prefix (`Prefix::Disk` or `Prefix::VerbatimDisk`) whose `GetDriveTypeW`
+/// type is `DRIVE_FIXED`, which happens before any metadata call; that the path
+/// is not a drive/filesystem root; and that it contains no parent-directory
+/// (`..`) components. The root and every ancestor are then inspected with
+/// `symlink_metadata`, rejecting symlinks, Windows reparse points (including
+/// junctions), and non-directories. Only after those checks is the root
+/// canonicalized. On Windows the canonical root is checked again for a fixed
+/// drive prefix/type and rejected if it is itself a drive/filesystem root.
+/// Non-Windows platforms keep the absolute, non-root, no-parent, and
+/// ancestor-metadata checks without any drive gate.
+///
+/// The fixed-media gate only distinguishes fixed drives from other drive
+/// types. It does not establish media identity, does not detect a substitution
+/// between this check and a later use (TOCTOU), and is not a security boundary.
+pub(crate) fn validate_scan_root(root: &Path) -> Result<PathBuf, String> {
+    if !root.is_absolute() {
+        return Err(format!("scan root must be an absolute path: {:?}", root));
+    }
+    // Fixed drive gate first: on Windows, no metadata is read for a path whose
+    // drive is not fixed media, and no metadata read happens before this.
+    #[cfg(windows)]
+    ensure_fixed_drive(root)?;
+    if root.parent().is_none() {
+        return Err(format!(
+            "scan root must not be a drive or filesystem root: {:?}",
+            root
+        ));
+    }
+    if root
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(format!(
+            "scan root must not contain parent-directory components: {:?}",
+            root
+        ));
+    }
+
+    // Validate the root and every ancestor without following links.
+    for ancestor in root.ancestors() {
+        let meta = fs::symlink_metadata(ancestor).map_err(|error| {
+            format!(
+                "failed to read metadata for ancestor {:?}: {}",
+                ancestor, error
+            )
+        })?;
+        if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+            return Err(format!(
+                "scan root ancestor must not be a symlink or reparse point: {:?}",
+                ancestor
+            ));
+        }
+        if !meta.is_dir() {
+            return Err(format!(
+                "scan root ancestor must be a directory: {:?}",
+                ancestor
+            ));
+        }
+    }
+
+    // Canonicalize only after confirming the chain has no links or reparse
+    // points.
+    let canonical_root = fs::canonicalize(root)
+        .map_err(|error| format!("failed to canonicalize scan root {:?}: {}", root, error))?;
+
+    // Re-check the canonical path: canonicalization can change the prefix form,
+    // and a canonical drive/filesystem root must never be traversed.
+    #[cfg(windows)]
+    {
+        ensure_fixed_drive(&canonical_root)?;
+        if canonical_root.parent().is_none() {
+            return Err(format!(
+                "canonical scan root must not be a drive or filesystem root: {:?}",
+                canonical_root
+            ));
+        }
+    }
+
+    Ok(canonical_root)
+}
+
 pub trait Observer {
     fn changes(&mut self) -> Result<Vec<Resource>, String>;
 }
@@ -158,105 +315,39 @@ pub fn diff_observations(
 
 /// Performs a bounded, read-only, metadata-only observation of `root`.
 ///
-/// `root` must be an absolute directory that is not itself a drive/filesystem
-/// root, and must not contain parent-directory (`..`) components. On Windows,
-/// the first component must be a drive prefix (`Prefix::Disk` or
-/// `Prefix::VerbatimDisk`), so UNC, network, and device prefixes are rejected
-/// without being accessed. That check restricts path syntax only: it does not
-/// prove the drive is physically local, because a mapped drive letter can still
-/// refer to a remote share. Actual drive type and mapped-drive verification is
-/// required before any future UI or installer integration; it is not performed
-/// here. The root and
-/// every ancestor are inspected with `symlink_metadata`; symlinks, Windows
-/// reparse points (including junctions), and non-directory ancestors are
-/// rejected. Only after those checks does the root get canonicalized. Entries
-/// are then enumerated iteratively with `read_dir`, using `symlink_metadata`
-/// for each one; symlinks, reparse points, and non-regular files are rejected.
-/// Links are never followed intentionally.
+/// `root` is validated by [`validate_scan_root`], which enforces an absolute
+/// path, no parent-directory (`..`) components, a non-root path, and a chain of
+/// ancestors that are real directories rather than symlinks or Windows reparse
+/// points. On Windows it additionally requires a drive-letter prefix
+/// (`Prefix::Disk` or `Prefix::VerbatimDisk`) whose `GetDriveTypeW` type is
+/// `DRIVE_FIXED`; UNC, network, and device prefixes, and non-fixed or unknown
+/// drive types, are rejected without accessing the contents. That fixed-media
+/// gate is a coarse check only: it is not media identity, not a TOCTOU or
+/// security boundary, and says nothing about whether any installer or cleaner
+/// should act on the result. The canonical root returned by the helper is
+/// re-checked on Windows so a canonical drive/filesystem root is never
+/// traversed. Entries are then enumerated iteratively with `read_dir`, using
+/// `symlink_metadata` for each one; symlinks, reparse points, and non-regular
+/// files are rejected. Links are never followed intentionally.
 ///
 /// At most `max_entries` entries (files and directories alike) are accepted;
-/// exceeding the cap or hitting any IO/metadata error fails the whole scan, so
-/// a successful return is a complete observation and an error never yields a
-/// partial observation.
+/// the cap must be positive, and exceeding the cap or hitting any IO/metadata
+/// error fails the whole scan, so a successful return is a complete observation
+/// and an error never yields a partial observation.
 ///
 /// No file contents are read and nothing is written or executed. The result
 /// records only relative path, byte length, and modification time, so changes
 /// made after the corresponding metadata call are not observed, and an absent
-/// modification time is an error. This routine is not a security boundary: the
-/// Windows prefix check above is a syntax restriction rather than proof of a
-/// local drive, callers that need a genuinely local drive must verify drive type
-/// and mapped drives themselves, and the scan offers no protection against
-/// concurrent filesystem races (for example,
-/// paths being swapped for links between the metadata check and a later use),
-/// and the returned metadata is advisory only.
+/// modification time is an error. The observation offers no protection against
+/// concurrent filesystem races (for example, paths being swapped for links
+/// between the metadata check and a later use), and the returned metadata is
+/// advisory only.
 pub fn scan_directory(root: &Path, max_entries: usize) -> Result<Observation, String> {
-    if !root.is_absolute() {
-        return Err(format!("scan root must be an absolute path: {:?}", root));
-    }
-    // Reject UNC, network, and device prefixes on Windows before any metadata
-    // call. This restricts path syntax to drive letters only; it does not prove
-    // the drive is local, since a mapped drive letter can be remote.
-    #[cfg(windows)]
-    {
-        match root.components().next() {
-            Some(Component::Prefix(prefix))
-                if matches!(
-                    prefix.kind(),
-                    std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
-                ) => {}
-            _ => {
-                return Err(format!(
-                    "scan root must be a local drive path on Windows (no UNC, network, or device prefixes): {:?}",
-                    root
-                ));
-            }
-        }
-    }
-    if root.parent().is_none() {
-        return Err(format!(
-            "scan root must not be a drive or filesystem root: {:?}",
-            root
-        ));
-    }
-    if root
-        .components()
-        .any(|component| matches!(component, Component::ParentDir))
-    {
-        return Err(format!(
-            "scan root must not contain parent-directory components: {:?}",
-            root
-        ));
-    }
     if max_entries == 0 {
         return Err("scan entry cap must be positive".to_string());
     }
 
-    // Validate the root and every ancestor without following links.
-    for ancestor in root.ancestors() {
-        let meta = fs::symlink_metadata(ancestor).map_err(|error| {
-            format!(
-                "failed to read metadata for ancestor {:?}: {}",
-                ancestor, error
-            )
-        })?;
-        if meta.file_type().is_symlink() || is_reparse_point(&meta) {
-            return Err(format!(
-                "scan root ancestor must not be a symlink or reparse point: {:?}",
-                ancestor
-            ));
-        }
-        if !meta.is_dir() {
-            return Err(format!(
-                "scan root ancestor must be a directory: {:?}",
-                ancestor
-            ));
-        }
-    }
-
-    // Canonicalize only after confirming the chain has no links or reparse
-    // points.
-    let canonical_root = fs::canonicalize(root)
-        .map_err(|error| format!("failed to canonicalize scan root {:?}: {}", root, error))?;
+    let canonical_root = validate_scan_root(root)?;
 
     let mut files = BTreeMap::new();
     let mut pending = vec![canonical_root.clone()];

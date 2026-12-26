@@ -1,4 +1,5 @@
 pub mod installation;
+pub mod installation_flow;
 pub mod inventory;
 pub mod monitor;
 pub mod storage;

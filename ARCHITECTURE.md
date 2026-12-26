@@ -8,4 +8,5 @@
 - 领域模型区分文件、配置、缓存、注册表、服务、任务与运行依赖。共享、用户数据、不确定三类默认保护。uninstaller 只筛选专属候选供复核。monitor 现支持在显式提供的本地目录根上进行有界、仅元数据、只读的扫描：拒绝零容量、驱动器根、父级遍历、符号链接/重解析点，以及 Windows 上的 UNC/设备前缀；任一条目出错或超过条目上限都会使整个观察失败。其比较限定于相同的根与经校验的相对键，以确定的方式报告创建、元数据变更与缺失，但不比较内容，也不证明归属；竞态仍可能发生。安装器执行、文件/注册表监控集成、备份/恢复、真实清理与迁移均未实现。migration 仅描述 Junction 方案与前置要求。托管安装、持续追踪、重置、卸载、迁移与迁回均未实现执行器。
 - storage 由调用方提供 rusqlite 连接和应用 ID。持久化位于 AppNest 应用本地数据目录下的 appnest.sqlite：inventory 原子写入，history 保持不可变。捕获会重新扫描注册表，以唯一规范登记标识关联记录，仅保存未知元数据线索，不保存文件内容。历史读取不会创建不存在的数据库。文件备份与恢复、真实追踪、删除和迁移尚未实现，登记标识也可能被复用或改变。上述行为不代表已通过实际 UI 或 Windows 运行时测试。
 - storage 的 InstallSession 仅记录纯观察：状态为 pending、completed、failed、cancelled，并可选绑定规范登记标识；install_observations 表保存经校验的 JSON 格式的 baseline、after、diff 与 reason。重复或终态迁移会被原子地拒绝。该机制不执行进程、不写入操作系统、不证明归属，也不提供防篡改保证，且未在 UI 中暴露。
+- installation_flow 现在验证可信调用方显式提供的根：容量限制在 1..100000，Windows 上在读取元数据前通过 GetDriveTypeW（https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew）修正驱动器类型守卫，并重新校验规范根；begin 会持久化 baseline，finish 重新校验范围相等性、ID、时间与状态，扫描失败会创建 failed 会话且不留下部分变更，重复调用或根不符时不扫描，也不启动进程或暴露 UI。该流程不声明归属或因果关系，映射驱动器与类型守卫既不能证明身份，也不能防止竞态。
 - 任何变更操作都需另行授权并在隔离环境验证，包括冲突处理、重新核验归属、备份校验和失败回滚。

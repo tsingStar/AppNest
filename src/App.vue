@@ -28,7 +28,9 @@ import {
   type App,
   type SnapshotRow,
 } from "./model";
-const data = ref<Report>({ apps: [], warnings: [] }),
+import ObservationPanel from "./ObservationPanel.vue";
+const page = ref<"inventory" | "observation">("inventory"),
+  data = ref<Report>({ apps: [], warnings: [] }),
   busy = ref(false),
   failed = ref(false),
   current = ref<App>(),
@@ -101,9 +103,14 @@ async function refresh() {
 }
 refresh();
 function open(a?: App) {
+  page.value = "inventory";
   current.value = a;
   tab.value = sections[0];
   owner.value = "全部归属";
+}
+function openObservation() {
+  page.value = "observation";
+  current.value = undefined;
 }
 const list = computed(() => {
   const arr = data.value.apps.filter(
@@ -154,10 +161,19 @@ function hue(s: string) {
       <div><b>AppNest</b><small>应用资源管理器</small></div>
     </header>
     <small>资源管理</small>
-    <button class="active" @click="open()"><LayoutGrid />全部应用</button>
+    <button :class="{ active: page === 'inventory' }" @click="open()">
+      <LayoutGrid />全部应用
+    </button>
     <template v-for="[label, icon] in nav" :key="label"
       ><small v-if="label === '操作日志'">系统</small
-      ><button disabled title="基础版暂未开放">
+      ><button
+        v-if="label === '托管安装'"
+        :class="{ active: page === 'observation' }"
+        @click="openObservation"
+      >
+        <component :is="icon" />{{ label }}
+      </button>
+      <button v-else disabled title="基础版暂未开放">
         <component :is="icon" />{{ label }}
       </button></template
     >
@@ -167,11 +183,12 @@ function hue(s: string) {
     <div class="mode">
       {{ demo ? "演示数据 · 未读取本机" : "只读系统 · AppNest 元数据数据库" }}
     </div>
-    <template v-if="!current">
+    <ObservationPanel v-if="page === 'observation'" />
+    <template v-else-if="!current">
       <header>
         <h1>全部应用</h1>
         <button :disabled="busy" @click="refresh"><RefreshCw />刷新列表</button
-        ><button class="blue" disabled>＋ 托管安装</button>
+        ><button class="blue" @click="openObservation">＋ 托管安装</button>
       </header>
       <p>查看已登记的桌面应用及其资源线索</p>
       <details v-if="data.warnings.length" open class="warning">

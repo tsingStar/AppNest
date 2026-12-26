@@ -1,5 +1,5 @@
 use crate::{
-    installation::InstallSession,
+    installation::{InstallObservationSummary, InstallSession},
     inventory::{RegistrationLookupError, Report},
     monitor::Observation,
     snapshot::Manifest,
@@ -117,6 +117,43 @@ impl Store {
             return Err(format!("install observation {} has inconsistent state", id).into());
         }
         Ok(Some(session))
+    }
+    /// 返回最近插入的安装观察摘要，按插入顺序（rowid）从新到旧，最多 `limit` 条。
+    ///
+    /// 每条记录都会被反序列化并完整校验，且其存储的操作标识与状态必须与行一致；
+    /// 任何损坏或不一致的记录都会返回错误而不是被跳过。返回的摘要只包含显示用的
+    /// 根路径文本，绝不从中取路径做任何文件系统访问。
+    pub fn recent_install_observations(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<InstallObservationSummary>> {
+        if !(1..=100).contains(&limit) {
+            return Err(format!("limit must be between 1 and 100: {} given", limit).into());
+        }
+        let mut statement = self.0.prepare(
+            "SELECT operation_id,status,record FROM install_observations ORDER BY rowid DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut summaries = Vec::new();
+        for row in rows {
+            let (operation_id, status, record) = row?;
+            let session: InstallSession = serde_json::from_str(&record)?;
+            session.validate()?;
+            if session.operation_id != operation_id || session.status() != status {
+                return Err(
+                    format!("install observation {} has inconsistent state", operation_id)
+                        .into(),
+                );
+            }
+            summaries.push(session.summary());
+        }
+        Ok(summaries)
     }
     pub fn complete_install_observation(
         &mut self,

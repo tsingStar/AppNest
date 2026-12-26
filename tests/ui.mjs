@@ -125,3 +125,42 @@ test("capture writes snapshot and refreshes history", async () => {
   assert.equal(captures[0].args.registrationId, "hkcu/64/test");
   await p.close();
 });
+test("manual observation uses native-selection commands with no renderer path", async () => {
+  const p = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(() => {
+    window.isTauri = true;
+    window.__obsCalls = [];
+    const base = { operation_id: "mock-1", registration_id: null, root_display: "D:\\fixture", status: "pending", started_unix: 1700000000, finished_unix: null, created: 0, metadata_changed: 0, missing: 0, reason: null };
+    let active = null;
+    let history = [];
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd.startsWith("observation_")) window.__obsCalls.push({cmd,args});
+      if (cmd === "inventory") return {apps:[],warnings:[]};
+      if (cmd === "observation_active") return active;
+      if (cmd === "observation_history") return history;
+      if (cmd === "observation_choose_root") return base.root_display;
+      if (cmd === "observation_begin") { active = base; history = [active]; return active; }
+      if (cmd === "observation_finish") { const result = {...base,status:"completed",finished_unix:1700000001,created:1,metadata_changed:2,missing:0}; active=null; history=[result]; return result; }
+      throw Error(`unknown ${cmd}`);
+    }};
+  });
+  await p.goto(server.resolvedUrls.local[0], {waitUntil:"domcontentloaded",timeout:60000});
+  await p.locator("aside").getByRole("button",{name:"托管安装",exact:true}).click();
+  await p.getByRole("button",{name:"选择观察目录",exact:true}).click();
+  await p.getByText("观察目录：D:\\fixture",{exact:true}).waitFor();
+  await p.getByRole("button",{name:"开始观察",exact:true}).click();
+  await p.getByText("观察中 · mock-1",{exact:true}).waitFor();
+  await p.getByRole("button",{name:"完成观察",exact:true}).click();
+  await p.getByText("新增 1 · 元数据变化 2 · 缺失 0",{exact:true}).waitFor();
+  const calls=await p.evaluate(()=>window.__obsCalls);
+  assert.deepEqual(calls.filter(c=>["observation_choose_root","observation_begin","observation_finish"].includes(c.cmd)).map(c=>c.cmd),["observation_choose_root","observation_begin","observation_finish"]);
+  assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+  await p.close();
+});
+test("browser demo cannot start a real install observation", async () => {
+  const p=await pageFor();
+  await p.locator("aside").getByRole("button",{name:"托管安装",exact:true}).click();
+  for (const name of ["选择观察目录","开始观察","完成观察","取消观察"]) assert.ok(await p.getByRole("button",{name,exact:true}).isDisabled());
+  await p.close();
+});

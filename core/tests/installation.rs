@@ -265,3 +265,22 @@ fn scope_scan_failure_is_recorded_without_partial_changes() {
     assert!(begin_observation(&store, &scope, "baseline-fail", None, 30).is_err());
     assert_eq!(store.installation_observation("baseline-fail").unwrap(), None);
 }
+#[test]
+fn observation_history_summaries_are_bounded_and_ordered() {
+    use appnest_core::storage::Store;
+    let mut store = Store::open(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+    store.begin_install_observation("summary-1", None, 1, obs(&[("a", stamp(1, 1))])).unwrap();
+    store.complete_install_observation("summary-1", 2, obs(&[("a", stamp(2, 2)), ("b", stamp(3, 3))]), None).unwrap();
+    store.begin_install_observation("summary-2", None, 3, obs(&[])).unwrap();
+    store.fail_install_observation("summary-2", 4, "test failure").unwrap();
+    assert!(store.recent_install_observations(0).is_err());
+    assert!(store.recent_install_observations(101).is_err());
+    let records = store.recent_install_observations(2).unwrap();
+    assert_eq!(records[0].operation_id, "summary-2");
+    assert_eq!(records[0].status, "failed");
+    assert_eq!(records[0].reason.as_deref(), Some("test failure"));
+    assert_eq!((records[0].created, records[0].metadata_changed, records[0].missing), (0,0,0));
+    assert_eq!(records[1].operation_id, "summary-1");
+    assert_eq!((records[1].created, records[1].metadata_changed, records[1].missing), (1,1,0));
+    assert_eq!(store.recent_install_observations(1).unwrap().len(), 1);
+}

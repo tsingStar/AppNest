@@ -123,6 +123,43 @@ export async function snapshotHistory(a: App): Promise<SnapshotRow[]> {
     registrationId: a.registration_id,
   });
 }
+export type InstallObservationSummary = {
+  operation_id: string;
+  registration_id: string | null;
+  root_display: string;
+  status: "pending" | "completed" | "failed" | "cancelled";
+  started_unix: number;
+  finished_unix: number | null;
+  created: number;
+  metadata_changed: number;
+  missing: number;
+  reason: string | null;
+};
+export async function chooseObservationRoot(): Promise<string | null> {
+  if (demo)
+    throw new Error("演示模式无法选择监控目录，请使用桌面应用。");
+  return invoke<string | null>("observation_choose_root");
+}
+export async function beginObservation(): Promise<InstallObservationSummary> {
+  if (demo) throw new Error("演示模式无法开始安装监控，请使用桌面应用。");
+  return invoke<InstallObservationSummary>("observation_begin");
+}
+export async function finishObservation(): Promise<InstallObservationSummary> {
+  if (demo) throw new Error("演示模式无法结束安装监控，请使用桌面应用。");
+  return invoke<InstallObservationSummary>("observation_finish");
+}
+export async function cancelObservation(): Promise<InstallObservationSummary> {
+  if (demo) throw new Error("演示模式无法取消安装监控，请使用桌面应用。");
+  return invoke<InstallObservationSummary>("observation_cancel");
+}
+export async function activeObservation(): Promise<InstallObservationSummary | null> {
+  if (demo) return null;
+  return invoke<InstallObservationSummary | null>("observation_active");
+}
+export async function observationHistory(): Promise<InstallObservationSummary[]> {
+  if (demo) return [];
+  return invoke<InstallObservationSummary[]>("observation_history");
+}
 export function size(k?: number | null) {
   if (k == null) return "未知";
   if (k < 1024) return k + " KB";

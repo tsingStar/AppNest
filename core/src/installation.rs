@@ -13,7 +13,7 @@
 //! never authority to clean up or delete files. A `Failed` or `Cancelled`
 //! session carries nothing but a reason and a timestamp.
 
-use crate::monitor::{diff_observations, FileChange, Observation};
+use crate::monitor::{diff_observations, ChangeKind, FileChange, Observation};
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,25 @@ pub struct InstallSession {
     pub started_unix: i64,
     pub baseline: Observation,
     pub outcome: InstallOutcome,
+}
+
+/// A flat, serializable summary of one install session's observable outcome.
+///
+/// The summary is advisory, exactly like the session it is derived from. In
+/// particular `root_display` is a lossy, display-only rendering of the root and
+/// must never be used to scan or access the filesystem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstallObservationSummary {
+    pub operation_id: String,
+    pub registration_id: Option<String>,
+    pub root_display: String,
+    pub status: String,
+    pub started_unix: i64,
+    pub finished_unix: Option<i64>,
+    pub created: usize,
+    pub metadata_changed: usize,
+    pub missing: usize,
+    pub reason: Option<String>,
 }
 
 /// Terminal or pending state of an install session.
@@ -342,6 +361,55 @@ impl InstallSession {
                 validate_reason(reason)?;
                 Ok(())
             }
+        }
+    }
+
+    /// Builds a flat summary of this session's observable outcome.
+    ///
+    /// change counts are derived only from a `Completed` session's recorded
+    /// changes and are zero otherwise. `root_display` is the lossy
+    /// `to_string_lossy` rendering of the baseline root, for display only; it
+    /// is never used to scan or access the filesystem.
+    pub fn summary(&self) -> InstallObservationSummary {
+        let mut created = 0;
+        let mut metadata_changed = 0;
+        let mut missing = 0;
+        let (finished_unix, reason) = match &self.outcome {
+            InstallOutcome::Pending => (None, None),
+            InstallOutcome::Completed {
+                finished_unix,
+                changes,
+                ..
+            } => {
+                for change in changes {
+                    match change.kind {
+                        ChangeKind::Created => created += 1,
+                        ChangeKind::MetadataChanged => metadata_changed += 1,
+                        ChangeKind::Missing => missing += 1,
+                    }
+                }
+                (Some(*finished_unix), None)
+            }
+            InstallOutcome::Failed {
+                finished_unix,
+                reason,
+            }
+            | InstallOutcome::Cancelled {
+                finished_unix,
+                reason,
+            } => (Some(*finished_unix), Some(reason.clone())),
+        };
+        InstallObservationSummary {
+            operation_id: self.operation_id.clone(),
+            registration_id: self.registration_id.clone(),
+            root_display: self.baseline.root.to_string_lossy().into_owned(),
+            status: self.status().to_string(),
+            started_unix: self.started_unix,
+            finished_unix,
+            created,
+            metadata_changed,
+            missing,
+            reason,
         }
     }
 

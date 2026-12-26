@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[cfg(windows)]
+mod install_observation;
+#[cfg(windows)]
 #[tauri::command]
 async fn inventory() -> Result<appnest_core::inventory::Report, String> {
     tauri::async_runtime::spawn_blocking(appnest_core::windows::scan)
@@ -88,10 +90,18 @@ async fn registration_snapshot_history(
 #[cfg(windows)]
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(install_observation::ObservationUiState::default())
         .invoke_handler(tauri::generate_handler![
             inventory,
             registration_snapshot_capture,
-            registration_snapshot_history
+            registration_snapshot_history,
+            install_observation::observation_choose_root,
+            install_observation::observation_begin,
+            install_observation::observation_finish,
+            install_observation::observation_cancel,
+            install_observation::observation_active,
+            install_observation::observation_history
         ])
         .run(tauri::generate_context!())
         .expect("AppNest startup failed");

@@ -7,9 +7,92 @@ async fn inventory() -> Result<appnest_core::inventory::Report, String> {
         .map_err(|e| e.to_string())
 }
 #[cfg(windows)]
+fn database_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    app.path()
+        .app_local_data_dir()
+        .map(|dir| dir.join("appnest.sqlite"))
+        .map_err(|e| format!("resolve app local data dir: {e}"))
+}
+#[cfg(windows)]
+/// 与 App::registration_id 相同的规范化：只接受 hive/view/key 形式。
+fn canonical_registration_id(value: &str) -> Result<String, String> {
+    let mut parts = value.splitn(3, '/');
+    let hive = parts.next().unwrap_or("").to_lowercase();
+    let view = parts.next().unwrap_or("");
+    let key = parts.next().unwrap_or("");
+    if (hive != "hkcu" && hive != "hklm")
+        || (view != "32" && view != "64")
+        || key.trim().is_empty()
+    {
+        return Err(format!("invalid registration id: {value}"));
+    }
+    Ok(format!("{hive}/{view}/{}", key.to_lowercase()))
+}
+#[cfg(windows)]
+#[tauri::command]
+async fn registration_snapshot_capture(
+    app: tauri::AppHandle,
+    registration_id: String,
+) -> Result<i64, String> {
+    let db = database_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<i64, String> {
+        let report = appnest_core::windows::scan();
+        let matched = report
+            .app_by_registration_id(&registration_id)
+            .map_err(|e| format!("registration id {registration_id}: {e}"))?;
+        let canonical = matched
+            .registration_id()
+            .ok_or_else(|| format!("registration id {registration_id}: missing canonical id"))?;
+        if let Some(dir) = db.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("create {}: {e}", dir.display()))?;
+        }
+        let unix = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| format!("system clock: {e}"))?
+                .as_secs(),
+        )
+        .map_err(|e| format!("system clock: {e}"))?;
+        let mut store = appnest_core::storage::Store::open_path(&db)
+            .map_err(|e| format!("open {}: {e}", db.display()))?;
+        store
+            .capture_registered(&report, &canonical, unix)
+            .map_err(|e| format!("capture {canonical}: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[cfg(windows)]
+#[tauri::command]
+async fn registration_snapshot_history(
+    app: tauri::AppHandle,
+    registration_id: String,
+) -> Result<Vec<(i64, i64)>, String> {
+    let db = database_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<(i64, i64)>, String> {
+        let canonical = canonical_registration_id(&registration_id)?;
+        if !db.exists() {
+            return Ok(Vec::new());
+        }
+        let store = appnest_core::storage::Store::open_path(&db)
+            .map_err(|e| format!("open {}: {e}", db.display()))?;
+        store
+            .snapshot_history(&canonical)
+            .map_err(|e| format!("history {canonical}: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[cfg(windows)]
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![inventory])
+        .invoke_handler(tauri::generate_handler![
+            inventory,
+            registration_snapshot_capture,
+            registration_snapshot_history
+        ])
         .run(tauri::generate_context!())
         .expect("AppNest startup failed");
 }

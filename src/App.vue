@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   Boxes,
   LayoutGrid,
@@ -17,7 +17,17 @@ import {
   Camera,
   RefreshCw,
 } from "lucide-vue-next";
-import { demo, load, resources, size, type Report, type App } from "./model";
+import {
+  demo,
+  load,
+  resources,
+  size,
+  captureSnapshot,
+  snapshotHistory,
+  type Report,
+  type App,
+  type SnapshotRow,
+} from "./model";
 const data = ref<Report>({ apps: [], warnings: [] }),
   busy = ref(false),
   failed = ref(false),
@@ -26,7 +36,56 @@ const data = ref<Report>({ apps: [], warnings: [] }),
   sort = ref("默认排序"),
   scope = ref("全部来源"),
   tab = ref("资源清单"),
-  owner = ref("全部归属");
+  owner = ref("全部归属"),
+  snapshots = ref<SnapshotRow[]>([]),
+  historyBusy = ref(false),
+  historyError = ref(""),
+  captureBusy = ref(false),
+  captureError = ref("");
+let generation = 0;
+async function loadHistory(a: App) {
+  const gen = generation;
+  historyBusy.value = true;
+  historyError.value = "";
+  try {
+    const rows = await snapshotHistory(a);
+    if (gen === generation && current.value === a) snapshots.value = rows;
+  } catch (e) {
+    if (gen !== generation || current.value !== a) return;
+    snapshots.value = [];
+    historyError.value = String(e);
+  } finally {
+    if (gen === generation) historyBusy.value = false;
+  }
+}
+watch([current, tab], () => {
+  generation++;
+  snapshots.value = [];
+  historyBusy.value = false;
+  historyError.value = "";
+  captureError.value = "";
+  const a = current.value;
+  if (tab.value !== "快照预览" || !a || demo || !a.registration_id) return;
+  loadHistory(a);
+});
+async function capture() {
+  const a = current.value;
+  if (!a || demo || !a.registration_id || captureBusy.value) return;
+  captureBusy.value = true;
+  captureError.value = "";
+  try {
+    await captureSnapshot(a);
+    if (current.value !== a) return;
+    await loadHistory(a);
+  } catch (e) {
+    if (current.value === a) captureError.value = String(e);
+  } finally {
+    captureBusy.value = false;
+  }
+}
+function localDate(at: number) {
+  return new Date(at * 1000).toLocaleString();
+}
 const sections = ["资源清单", "运行依赖", "快照预览", "迁移与迁回"];
 async function refresh() {
   busy.value = true;
@@ -102,11 +161,11 @@ function hue(s: string) {
         <component :is="icon" />{{ label }}
       </button></template
     >
-    <footer><ShieldCheck />只读模式 · v0.1</footer>
+    <footer><ShieldCheck />只读系统 · AppNest 元数据数据库 · v0.1</footer>
   </aside>
   <main>
     <div class="mode">
-      {{ demo ? "演示数据 · 未读取本机" : "Windows 卸载注册表 · 只读" }}
+      {{ demo ? "演示数据 · 未读取本机" : "只读系统 · AppNest 元数据数据库" }}
     </div>
     <template v-if="!current">
       <header>
@@ -240,7 +299,7 @@ function hue(s: string) {
         </section>
         <section>
           <b>应用快照</b>
-          <p>尚无初始快照</p>
+          <p>尚未建立初始文件备份</p>
           <button @click="tab = '快照预览'"><Camera />查看快照预览</button>
         </section>
       </div>
@@ -254,14 +313,46 @@ function hue(s: string) {
         </button>
       </nav>
       <section v-if="tab === '快照预览'">
-        <h2>初始快照预览</h2>
+        <h2>登记元数据快照预览</h2>
         <p>
           清单共 {{ rows.length }} 项，专属候选
           {{ rows.length - protectedCount }} 项，默认保护
           {{ protectedCount }} 项。
         </p>
         <p>仅预览元数据，未创建备份，无法用于还原。</p>
-        <button disabled>创建快照</button>
+        <button
+          :disabled="
+            demo || !current.registration_id || captureBusy || historyBusy
+          "
+          @click="capture"
+        >
+          {{ captureBusy ? "正在采集…" : "创建快照" }}
+        </button>
+        <p v-if="captureError" class="warning">{{ captureError }}</p>
+        <p>
+          快照只记录 AppNest 元数据数据库中的登记信息，不备份任何文件，也不支持还原。
+        </p>
+        <h2>快照历史</h2>
+        <p v-if="historyBusy">正在加载快照历史…</p>
+        <p v-else-if="historyError" class="warning">
+          快照历史加载失败：{{ historyError }}
+        </p>
+        <p v-else-if="!snapshots.length">暂无快照记录</p>
+        <template v-else>
+          <div class="resource head">
+            <span>快照 ID</span><span>采集时间</span>
+          </div>
+          <div
+            class="resource"
+            v-for="[id, at] in snapshots"
+            :key="id"
+          >
+            <div>
+              <b>#{{ id }}</b>
+            </div>
+            <span>{{ localDate(at) }}</span>
+          </div>
+        </template>
       </section>
       <section v-else-if="tab === '迁移与迁回'">
         <h2>Junction 迁移与迁回</h2>

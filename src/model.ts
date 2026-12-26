@@ -15,8 +15,10 @@ export type App = {
   kib: number | null;
   sources: string[];
   items?: Item[];
+  registration_id?: string | null;
 };
 export type Report = { apps: App[]; warnings: string[] };
+export type SnapshotRow = [number, number];
 export const demo = !isTauri();
 export async function load(): Promise<Report> {
   if (!demo) return invoke<Report>("inventory");
@@ -105,6 +107,21 @@ export function resources(a: App): Item[] {
       }),
     ]
   );
+}
+export async function captureSnapshot(a: App): Promise<number> {
+  if (demo)
+    throw new Error("演示模式无法采集快照，请使用桌面应用。");
+  if (!a.registration_id)
+    throw new Error("该应用缺少注册标识（registration_id），无法采集快照。");
+  return invoke<number>("registration_snapshot_capture", {
+    registrationId: a.registration_id,
+  });
+}
+export async function snapshotHistory(a: App): Promise<SnapshotRow[]> {
+  if (demo || !a.registration_id) return [];
+  return invoke<SnapshotRow[]>("registration_snapshot_history", {
+    registrationId: a.registration_id,
+  });
 }
 export function size(k?: number | null) {
   if (k == null) return "未知";

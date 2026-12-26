@@ -39,7 +39,7 @@ async function pageFor(mode) {
         },
       };
     }, mode);
-  await p.goto(server.resolvedUrls.local[0]);
+  await p.goto(server.resolvedUrls.local[0], { waitUntil: "domcontentloaded", timeout: 60000 });
   return p;
 }
 test("demo list, filtering, protection and preview", async () => {
@@ -69,5 +69,59 @@ test("failed query never falls back to demo", async () => {
   const p = await pageFor("error");
   await p.getByText(/无法读取清单/).waitFor();
   assert.equal(await p.locator("button.row").count(), 0);
+  await p.close();
+});
+test("capture writes snapshot and refreshes history", async () => {
+  const p = await browser.newPage({ viewport: { width: 900, height: 600 } });
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(() => {
+    window.isTauri = true;
+    window.__calls = [];
+    let captured = false;
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd, args) => {
+        window.__calls.push({ cmd, args });
+        if (cmd === "inventory")
+          return {
+            apps: [
+              {
+                name: "Fixture",
+                location: "",
+                publisher: "",
+                version: "",
+                kib: null,
+                registration_id: "hkcu/64/test",
+                sources: ["hkcu/64/test"],
+              },
+            ],
+            warnings: [],
+          };
+        if (cmd === "registration_snapshot_history")
+          return captured ? [[1, 1700000000]] : [];
+        if (cmd === "registration_snapshot_capture") {
+          captured = true;
+          return 1;
+        }
+        throw Error(`unknown command: ${cmd}`);
+      },
+    };
+  });
+  await p.goto(server.resolvedUrls.local[0], { waitUntil: "domcontentloaded", timeout: 60000 });
+  await p.locator("button.row").click();
+  await p.getByText("查看快照预览").click();
+  assert.equal(
+    (await p.evaluate(() => window.__calls)).filter(
+      (c) => c.cmd === "registration_snapshot_capture",
+    ).length,
+    0,
+  );
+  await p.getByText("创建快照").click();
+  await p.getByText("#1").waitFor();
+  const calls = await p.evaluate(() => window.__calls);
+  const captures = calls.filter(
+    (c) => c.cmd === "registration_snapshot_capture",
+  );
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].args.registrationId, "hkcu/64/test");
   await p.close();
 });

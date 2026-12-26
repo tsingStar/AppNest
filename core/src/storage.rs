@@ -1,8 +1,17 @@
-use crate::{snapshot::Manifest, Resource};
+use crate::{
+    inventory::{RegistrationLookupError, Report},
+    snapshot::Manifest,
+    Resource,
+};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub struct Store(Connection);
 impl Store {
+    /// 由调用方提供数据库路径；不创建目录，也不接受报告中的路径。
+    pub fn open_path(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open(Connection::open(path)?)
+    }
     pub fn open(db: Connection) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS inventory(app TEXT PRIMARY KEY, resources TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY,app TEXT NOT NULL,captured INTEGER NOT NULL,resources TEXT NOT NULL);")?;
@@ -20,6 +29,32 @@ impl Store {
             })
             .optional()?;
         Ok(json.map(|v| serde_json::from_str(&v)).transpose()?)
+    }
+    /// 从报告中按唯一登记标识选取应用，在同一事务内更新当前清单并追加不可变快照。
+    /// 资源线索只来自登记位置与来源，且从不访问任何路径。
+    pub fn capture_registered(
+        &mut self,
+        report: &Report,
+        registration_id: &str,
+        unix: i64,
+    ) -> Result<i64> {
+        let app = report.app_by_registration_id(registration_id)?;
+        let app_id = app
+            .registration_id()
+            .ok_or(RegistrationLookupError::Missing)?;
+        let resources = serde_json::to_string(&app.registration_clues())?;
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "INSERT INTO inventory VALUES(?1,?2) ON CONFLICT(app) DO UPDATE SET resources=excluded.resources",
+            params![&app_id, &resources],
+        )?;
+        tx.execute(
+            "INSERT INTO snapshots(app,captured,resources) VALUES(?1,?2,?3)",
+            params![&app_id, unix, &resources],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
     }
     pub fn capture_metadata(&self, app: &str, unix: i64) -> Result<i64> {
         if self.0.execute("INSERT INTO snapshots(app,captured,resources) SELECT app,?2,resources FROM inventory WHERE app=?1",params![app,unix])?==0{return Err("missing inventory".into())}

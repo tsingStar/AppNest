@@ -104,3 +104,7 @@ mod junction;
 mod junction_move;
 #[cfg(all(test,windows))]
 mod junction_tests;
+#[cfg(windows)]
+mod migration_metadata;
+#[cfg(windows)]
+pub mod migration_tree;

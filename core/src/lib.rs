@@ -1,3 +1,5 @@
+pub mod backup_capture;
+mod backup_io;
 pub mod backup_manifest;
 pub mod installation;
 pub mod installer;

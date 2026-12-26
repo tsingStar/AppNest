@@ -3,6 +3,7 @@ pub mod installer;
 pub mod installation_flow;
 pub mod inventory;
 pub mod monitor;
+pub mod registration_observation;
 pub mod storage;
 #[cfg(windows)]
 pub mod windows;

@@ -2,7 +2,9 @@ use crate::inventory::*;
 use std::io::ErrorKind;
 use winreg::{enums::*, RegKey};
 const ROOT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-pub fn scan() -> Report {
+/// 原始扫描结果：每行只来自单个登记来源，尚未合并。
+/// 这些行仅是登记数据中的观察，不代表归属、排他所有权，也不代表完整注册表覆盖。
+pub fn scan_raw() -> Report {
     let mut report = Report::default();
     for (scope, hive) in [("HKLM", HKEY_LOCAL_MACHINE), ("HKCU", HKEY_CURRENT_USER)] {
         for (bits, flag) in [(64, KEY_WOW64_64KEY), (32, KEY_WOW64_32KEY)] {
@@ -58,6 +60,11 @@ pub fn scan() -> Report {
             }
         }
     }
+    report
+}
+
+pub fn scan() -> Report {
+    let mut report = scan_raw();
     report.normalize();
     report
 }

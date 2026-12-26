@@ -1,3 +1,5 @@
+pub mod backup_restore;
+mod backup_capacity;
 pub mod backup_verify;
 pub mod backup_capture;
 mod backup_io;

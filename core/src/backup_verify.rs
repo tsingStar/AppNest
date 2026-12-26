@@ -44,7 +44,14 @@ pub fn verify_backup(vault:&Path,id:&str,max_entries:usize,max_bytes:u64)->Resul
     let manifest:BackupManifest=serde_json::from_slice(&encoded).map_err(|e|e.to_string())?;
     manifest.validate(max_entries,max_bytes)?;
     if manifest.capture_id!=id{return Err("backup capture id mismatch".into());}
-    let before=scan_directory(&files,max_entries)?;
+    verify_file_set(&files,&manifest,max_entries)?;
+    verify_handle_path(&manifest_handle,&manifest_path)?;
+    verify_handle_path(&marker_handle,&marker_path)?;
+    Ok(manifest)
+}
+
+pub(crate) fn verify_file_set(files:&Path,manifest:&BackupManifest,max_entries:usize)->Result<(),String>{
+    let before=scan_directory(files,max_entries)?;
     if before.root!=files||before.files.len()!=manifest.entries.len(){return Err("backup files missing or unexpected".into());}
     let mut observed=BTreeMap::new();
     for (path,stamp) in &before.files{
@@ -54,7 +61,7 @@ pub fn verify_backup(vault:&Path,id:&str,max_entries:usize,max_bytes:u64)->Resul
     for entry in &manifest.entries{
         let stamp=observed.get(&entry.relative).ok_or("missing manifest file")?;
         if stamp.bytes!=entry.bytes{return Err("backup size mismatch".into());}
-        let path=checked_file_path(&files,&entry.relative)?;
+        let path=checked_file_path(files,&entry.relative)?;
         let mut file=open_read(&path)?;
         let metadata=file.metadata().map_err(|e|e.to_string())?;
         if metadata.len()!=entry.bytes||metadata.modified().ok()!=stamp.modified{return Err("backup file changed before verification".into());}
@@ -64,8 +71,6 @@ pub fn verify_backup(vault:&Path,id:&str,max_entries:usize,max_bytes:u64)->Resul
         if metadata.len()!=entry.bytes||metadata.modified().ok()!=stamp.modified{return Err("backup file changed during verification".into());}
         verify_handle_path(&file,&path)?;
     }
-    if scan_directory(&files,max_entries)?!=before{return Err("backup changed during verification".into());}
-    verify_handle_path(&manifest_handle,&manifest_path)?;
-    verify_handle_path(&marker_handle,&marker_path)?;
-    Ok(manifest)
+    if scan_directory(files,max_entries)?!=before{return Err("backup changed during verification".into());}
+    Ok(())
 }

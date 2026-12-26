@@ -25,18 +25,18 @@ pub(crate) fn relative_name(path:&Path)->Result<String,String>{
     Ok(name)
 }
 
-fn checked_dir(path:&Path)->Result<PathBuf,String>{
+pub(crate) fn checked_dir(path:&Path)->Result<PathBuf,String>{
     let canonical=validate_scan_root(path)?;
     if canonical!=path{return Err("backup directory identity changed".into());}
     Ok(canonical)
 }
 
-fn create_new_dir(path:&Path)->Result<PathBuf,String>{
+pub(crate) fn create_new_dir(path:&Path)->Result<PathBuf,String>{
     fs::create_dir(path).map_err(|e|e.to_string())?;
     checked_dir(path)
 }
 
-fn make_parents(root:&Path,relative:&str)->Result<(),String>{
+pub(crate) fn make_parents(root:&Path,relative:&str)->Result<(),String>{
     let mut path=root.to_owned();
     let mut pieces=relative.split('/').peekable();
     while let Some(part)=pieces.next(){
@@ -53,7 +53,7 @@ fn make_parents(root:&Path,relative:&str)->Result<(),String>{
     Ok(())
 }
 
-fn write_verified_new(path:&Path,bytes:&[u8])->Result<(),String>{
+pub(crate) fn write_verified_new(path:&Path,bytes:&[u8])->Result<(),String>{
     let expected=hex(&Sha256::digest(bytes));
     checked_dir(path.parent().ok_or("missing backup parent")?)?;
     let mut file=open_new(path)?;
@@ -89,6 +89,7 @@ pub fn capture_backup(source:&Path,vault:&Path,id:&str,at:i64,max_entries:usize,
     if serde_json::to_vec(&preview).map_err(|e|e.to_string())?.len()>MAX_MANIFEST_BYTES{
         return Err("backup manifest metadata cap exceeded".into());
     }
+    crate::backup_capacity::ensure_capacity(&vault,&preview)?;
     checked_dir(&source)?;
     checked_dir(&vault)?;
     let target=create_new_dir(&vault.join(id))?;

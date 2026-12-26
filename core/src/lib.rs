@@ -1,3 +1,5 @@
+pub mod quarantine;
+pub mod selected_content;
 pub mod conflict_commit;
 pub mod conflict_prepare;
 mod restore_move;

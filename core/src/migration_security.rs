@@ -61,6 +61,7 @@ fn open_security(path:&Path)->Result<File,String>{
     verify_handle_path(&file,path)?;
     Ok(file)
 }
+pub(crate) fn handle_security_description(file:&File)->Result<String,String>{descriptor(file).map(|d|d.sddl)}
 pub(crate) fn security_description(path:&Path)->Result<String,String>{
     descriptor(&open_security(path)?).map(|d|d.sddl)
 }

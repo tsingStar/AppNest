@@ -3,7 +3,7 @@
 //! Microsoft: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_reparse_data_buffer
 //! https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_set_reparse_point
 #![cfg(windows)]
-use crate::{backup_io::disjoint_roots,backup_manifest::validate_backup_relative,monitor::validate_scan_root};
+use crate::{backup_io::disjoint_roots,backup_manifest::validate_backup_relative,monitor::validate_scan_root,migration_security::{secure_new_directory,handle_security_description}};
 use std::{ffi::c_void,fs::{self,File,OpenOptions},os::windows::{fs::{MetadataExt,OpenOptionsExt},io::AsRawHandle},path::{Path,PathBuf}};
 
 const MOUNT_POINT:u32=0xA0000003;
@@ -98,20 +98,37 @@ pub(crate) fn verify_junction(link:&Path,target:&Path)->Result<(),String>{
     let file=open_link(&link,false)?;
     verify_handle(&file,&target)
 }
+#[cfg(test)]
 pub(crate) fn create_junction(link:&Path,target:&Path)->Result<(),String>{
     let (link,target)=checked_paths(link,target)?;
-    let mut data=encode_target(&target)?;
     // Create only a previously absent directory. A failure retains it for audit;
     // never remove an existing directory or attempt to repair an unknown link.
     fs::create_dir(&link).map_err(|e|e.to_string())?;
-    let file=open_link(&link,true)?;
+    configure_junction(&link,&target,None)
+}
+pub(crate) fn create_secure_junction(source:&Path,link:&Path,target:&Path,expected:&str)->Result<(),String>{
+    let (link,target)=checked_paths(link,target)?;
+    secure_new_directory(source,&link,expected)?;
+    configure_junction(&link,&target,Some(expected))
+}
+pub(crate) fn verify_secure_junction(link:&Path,target:&Path,expected:&str)->Result<(),String>{
+    let (link,target)=checked_paths(link,target)?;
+    let file=open_link(&link,false)?;verify_handle(&file,&target)?;
+    if handle_security_description(&file)?!=expected{return Err("junction security descriptor mismatch".into());}
+    Ok(())
+}
+fn configure_junction(link:&Path,target:&Path,expected:Option<&str>)->Result<(),String>{
+    let mut data=encode_target(target)?;
+    let file=open_link(link,true)?;
     let attrs=file.metadata().map_err(|e|e.to_string())?.file_attributes();
     if attrs&0x400!=0||attrs&0x10==0{return Err("new junction placeholder changed".into());}
+    if let Some(expected)=expected{if handle_security_description(&file)?!=expected{return Err("junction placeholder permissions changed".into());}}
     let mut returned=0u32;
     let success=unsafe{DeviceIoControl(file.as_raw_handle(),SET_REPARSE,data.as_mut_ptr().cast(),data.len() as u32,
         std::ptr::null_mut(),0,&mut returned,std::ptr::null_mut())};
     if success==0{return Err(format!("set junction failed: {}; inspect {}",std::io::Error::last_os_error(),link.display()));}
-    verify_handle(&file,&target)?;
+    verify_handle(&file,target)?;
+    if let Some(expected)=expected{if handle_security_description(&file)?!=expected{return Err("junction permissions changed".into());}}
     drop(file);
-    verify_junction(&link,&target)
+    if let Some(expected)=expected{verify_secure_junction(link,target,expected)}else{verify_junction(link,target)}
 }

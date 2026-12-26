@@ -112,3 +112,5 @@ pub mod migration_tree;
 mod migration_security;
 #[cfg(windows)]
 pub mod migration_prepare;
+#[cfg(windows)]
+pub mod migration_commit;

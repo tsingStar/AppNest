@@ -17,6 +17,7 @@ mod backup_io;
 pub mod backup_manifest;
 pub mod installation;
 pub mod installer;
+pub mod msi_product;
 pub mod installation_flow;
 pub mod inventory;
 pub mod monitor;

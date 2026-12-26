@@ -12,7 +12,7 @@ function launch(a:InstallerLaunchAudit){
   const o=a.outcome;
   if(o==="Prepared")return "已准备（启动结果未确认）";
   if("Running" in o)return "最后记录：PID "+o.Running.pid+"（不等于实时状态）";
-  if("Exited" in o)return "父进程退出码："+(o.Exited.exit_code??"未知");
+  if("Exited" in o){if(a.registered_app?.msi_product_code&&o.Exited.exit_code===3010)return "MSI 需要重启后完成（3010）";return "父进程退出码："+(o.Exited.exit_code??"未知");}
   return "启动失败："+o.LaunchFailed.reason;
 }
 const states={pending:"待完成",completed:"已结束观察",failed:"失败",cancelled:"已取消"};
@@ -31,7 +31,7 @@ onMounted(()=>{if(!demo)void refresh();});
   <h2>安装器 / 卸载器启动审计</h2>
   <p v-if="!history[1].length&&!history[2].length">暂无记录</p>
   <p v-for="a in history[1]" :key="'install-'+a.operation_id">安装 · {{when(a.requested_unix)}} · {{a.installer_display}}<br/>{{launch(a)}}<br/>{{a.operation_id}}</p>
-  <p v-for="a in history[2]" :key="'uninstall-'+a.operation_id">卸载 · {{when(a.requested_unix)}} · {{a.installer_display}}<span v-if="a.registered_app"><br/>应用：{{a.registered_app.app_name}} {{a.registered_app.version}}</span><br/>{{launch(a)}}<br/>{{a.operation_id}}<br/><button v-if="canResidual(a)" :disabled="demo||busy" @click="emit('residual',a.operation_id)">查看应用残留</button></p>
+  <p v-for="a in history[2]" :key="'uninstall-'+a.operation_id">卸载 · {{when(a.requested_unix)}} · {{a.installer_display}}<span v-if="a.registered_app"><br/>应用：{{a.registered_app.app_name}} {{a.registered_app.version}}<span v-if="a.registered_app.msi_product_code"> · MSI {{a.registered_app.msi_product_code}}</span></span><br/>{{launch(a)}}<br/>{{a.operation_id}}<br/><button v-if="canResidual(a)" :disabled="demo||busy" @click="emit('residual',a.operation_id)">查看应用残留</button></p>
  </section>
  <section>
   <h2>文件操作审计目录</h2>

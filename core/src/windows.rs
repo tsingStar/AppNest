@@ -94,10 +94,11 @@ mod tests {
 /// Read only the exact uninstall registration views selected through current
 /// inventory; reject multi-view disagreements and all non-standalone commands.
 pub fn registered_uninstaller(registration_id:&str)->Result<crate::registered_uninstaller::RegisteredUninstaller,String>{
-    use crate::registered_uninstaller::registered_candidate;
+    use crate::registered_uninstaller::{registered_candidate,registered_msi_candidate};
     let report=scan();
     let app=report.app_by_registration_id(registration_id).map_err(|e|e.to_string())?;
     let mut commands=Vec::new();
+    let mut msi_flags=Vec::new();
     for source in &app.sources{
         let mut parts=source.splitn(3,'/');
         let hive=match parts.next(){Some("HKLM")=>HKEY_LOCAL_MACHINE,Some("HKCU")=>HKEY_CURRENT_USER,_=>return Err("未知卸载登记来源".into())};
@@ -116,12 +117,16 @@ pub fn registered_uninstaller(registration_id:&str)->Result<crate::registered_un
             field("DisplayVersion")?!=app.version||field("InstallLocation")?!=app.location{
             return Err("应用登记身份已变化，请刷新应用清单".into());
         }
-        for label in ["SystemComponent","NoRemove","WindowsInstaller"]{
+        for label in ["SystemComponent","NoRemove"]{
             match key.get_value::<u32,_>(label){
-                Ok(0)=>{},Ok(_)=>return Err("系统组件、禁止移除或 MSI 登记暂不支持此自动 EXE 流程；请使用系统卸载".into()),
+                Ok(0)=>{},Ok(_)=>return Err("系统组件或禁止移除的登记不支持自动卸载；请使用系统卸载".into()),
                 Err(e) if e.kind()==ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()),
             }
         }
+        msi_flags.push(match key.get_value::<u32,_>("WindowsInstaller"){
+            Ok(0)=>false,Ok(1)=>true,Ok(_)=>return Err("未知 Windows Installer 登记类型".into()),
+            Err(e) if e.kind()==ErrorKind::NotFound=>false,Err(e)=>return Err(e.to_string()),
+        });
         let raw=key.get_raw_value("UninstallString").map_err(|e|e.to_string())?;
         if raw.vtype!=REG_SZ||raw.bytes.len()>8192{return Err("卸载命令类型或长度不受支持，请手工选择".into());}
         // Decode the same checked REG_SZ read, rather than following a second
@@ -132,7 +137,17 @@ pub fn registered_uninstaller(registration_id:&str)->Result<crate::registered_un
         if units.contains(&0){return Err("卸载命令含内嵌终止字符".into());}
         commands.push(String::from_utf16(&units).map_err(|_|"卸载命令编码无效")?);
     }
-    registered_candidate(app,&commands)
+    if msi_flags.iter().all(|v|*v)&&!msi_flags.is_empty(){
+        // The same GUID in another current application context is ambiguous,
+        // even if MSI can currently resolve one of the contexts.
+        let code=crate::msi_product::canonical_product_code(app.sources[0].splitn(3,'/').nth(2).ok_or("MSI 登记缺少产品代码")?)?;
+        if report.apps.iter().filter(|other|other.registration_id()!=app.registration_id()).any(|other|{
+            other.sources.iter().filter_map(|s|s.splitn(3,'/').nth(2))
+                .any(|key|crate::msi_product::canonical_product_code(key).ok().as_deref()==Some(code.as_str()))
+        }){return Err("MSI 产品代码在多个应用上下文出现，请使用系统卸载".into());}
+        registered_msi_candidate(app,&commands)
+    }else if msi_flags.iter().any(|v|*v){Err("不同 MSI 登记视图的类型不一致".into())}
+    else{registered_candidate(app,&commands)}
 }
 
 /// Checks only the exact previously observed registration keys, never

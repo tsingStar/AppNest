@@ -16,7 +16,7 @@ fn fixture()->(tempfile::TempDir,Store,Report,PathBuf,PathBuf){
     store.attach_managed_root(&report,"hklm/64/fixture","root",&root,1).unwrap();
     store.capture_app_baseline(&report,"hklm/64/fixture","root",&root,&vault,"initial",2).unwrap();
     let app=RegisteredUninstallApp{registration_id:"hklm/64/fixture".into(),app_name:"Fixture".into(),version:"1".into(),
-        publisher:Some("Vendor".into()),location:Some(root.display().to_string()),sources:vec!["hklm/64/fixture".into()]};
+        publisher:Some("Vendor".into()),location:Some(root.display().to_string()),msi_product_code:None,sources:vec!["hklm/64/fixture".into()]};
     store.prepare_registered_uninstaller_launch("uninstall","D:\\fixture\\uninstall.exe",64,&"a".repeat(64),3,app).unwrap();
     store.record_uninstaller_started("uninstall",12,4).unwrap();
     store.record_uninstaller_exit("uninstall",5,Some(0),true).unwrap();
@@ -65,13 +65,13 @@ fn stale_candidate_reappearing_registration_and_shared_root_refuse_writes(){
 fn legacy_failed_and_special_metadata_are_not_clearance(){
     let(_t,mut store,_r,root,_recycle)=fixture();
     let old=RegisteredUninstallApp{registration_id:"hklm/64/fixture".into(),app_name:"Fixture".into(),version:"1".into(),
-        publisher:None,location:None,sources:vec!["hklm/64/fixture".into()]};
+        publisher:None,location:None,msi_product_code:None,sources:vec!["hklm/64/fixture".into()]};
     store.prepare_registered_uninstaller_launch("legacy","D:\\fixture\\uninstall.exe",64,&"a".repeat(64),8,old).unwrap();
     store.record_uninstaller_started("legacy",13,9).unwrap();
     store.record_uninstaller_exit("legacy",10,Some(0),true).unwrap();
     assert!(store.uninstall_baseline_history("legacy").is_err());
     let mismatch=RegisteredUninstallApp{registration_id:"hklm/64/fixture".into(),app_name:"Fixture".into(),version:"2".into(),
-        publisher:Some("Vendor".into()),location:Some(root.display().to_string()),sources:vec!["hklm/64/fixture".into()]};
+        publisher:Some("Vendor".into()),location:Some(root.display().to_string()),msi_product_code:None,sources:vec!["hklm/64/fixture".into()]};
     store.prepare_registered_uninstaller_launch("mismatch","D:\\fixture\\uninstall.exe",64,&"a".repeat(64),8,mismatch).unwrap();
     store.record_uninstaller_started("mismatch",13,9).unwrap();
     store.record_uninstaller_exit("mismatch",10,Some(0),true).unwrap();

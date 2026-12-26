@@ -161,14 +161,14 @@ export async function observationHistory(): Promise<InstallObservationSummary[]>
   if (demo) return [];
   return invoke<InstallObservationSummary[]>("observation_history");
 }
-export type InstallerCandidate = [string, number, string];
+export type InstallerCandidate = [string, number, string, (string|null)?];
 export type InstallerLaunchAudit = {
   operation_id: string;
   installer_display: string;
   bytes: number;
   sha256: string;
   requested_unix: number;
-  registered_app?: {registration_id:string;app_name:string;version:string;sources:string[]};
+  registered_app?: {registration_id:string;app_name:string;version:string;publisher?:string|null;location?:string|null;msi_product_code?:string|null;sources:string[]};
   outcome:
     | "Prepared"
     | { Running: { pid: number; started_unix: number } }

@@ -38,6 +38,7 @@ pub struct RegisteredUninstaller{
     pub location:String,
     pub sources:Vec<String>,
     pub candidate:InstallerCandidate,
+    pub msi_product_code:Option<String>,
 }
 fn bounded_text(s:&str,max:usize,required:bool)->bool{
     (!required||!s.trim().is_empty())&&s.chars().count()<=max&&!s.chars().any(char::is_control)
@@ -72,5 +73,32 @@ pub fn registered_candidate(app:&App,standalone_commands:&[String])->Result<Regi
         return Err("应用卸载登记来源有歧义".into());
     }
     Ok(RegisteredUninstaller{registration_id:id,app_name:app.name.clone(),publisher:app.publisher.clone(),
-        version:app.version.clone(),location:app.location.clone(),sources,candidate})
+        version:app.version.clone(),location:app.location.clone(),sources,candidate,msi_product_code:None})
+}
+
+/// Windows Installer itself resolves the selected, currently installed product.
+/// Never use the registered string as a command or accept a renderer GUID.
+pub fn registered_msi_candidate(app:&App,commands:&[String])->Result<RegisteredUninstaller,String>{
+    use crate::msi_product::{canonical_product_code,validate_msi_registration,validate_msi_identity,query_product_info,system_installer_candidate};
+    let registration_id=app.registration_id().ok_or("应用缺少稳定登记标识")?;
+    if !bounded_text(&registration_id,1024,true)||!bounded_text(&app.name,256,true)||!bounded_text(&app.publisher,512,true)||
+        !bounded_text(&app.version,128,true)||!bounded_text(&app.location,1024,false){
+        return Err("MSI 登记身份缺失或过长".into());
+    }
+    if app.sources.is_empty()||commands.len()!=app.sources.len()||commands.len()>4{return Err("MSI 登记视图不完整".into());}
+    let key=app.sources[0].splitn(3,'/').nth(2).ok_or("MSI 登记缺少产品代码")?;
+    let code=canonical_product_code(key)?;
+    // Validate every source/command first, then query the exact installed product.
+    for (source,command) in app.sources.iter().zip(commands){
+        let this=validate_msi_registration(source.splitn(3,'/').nth(2).ok_or("MSI 登记缺少产品代码")?,command)?;
+        if this!=code{return Err("MSI 登记有歧义".into());}
+    }
+    let product=query_product_info(&code)?;
+    if validate_msi_identity(app,commands,&product)?!=code{return Err("MSI 产品代码变化".into());}
+    let candidate=system_installer_candidate()?;
+    let mut sources=app.sources.iter().map(|s|s.to_lowercase()).collect::<Vec<_>>();
+    sources.sort();sources.dedup();
+    if sources.len()!=commands.len()||sources.iter().any(|s|!bounded_text(s,1024,true)){return Err("MSI 登记来源歧义".into());}
+    Ok(RegisteredUninstaller{registration_id,app_name:app.name.clone(),publisher:app.publisher.clone(),
+        version:app.version.clone(),location:app.location.clone(),sources,candidate,msi_product_code:Some(code)})
 }

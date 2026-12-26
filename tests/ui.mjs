@@ -1012,3 +1012,42 @@ test("historical uninstall audit reopens residual preview after app disappears a
     assert.deepEqual(calls.find(c=>c.cmd==="uninstaller_residual_apply").args,{indices:[1]});
   }finally{await p.close();}
 });
+
+
+test("MSI registered selection displays product code, invokes only fixed backend launch and blocks residual on reboot pending",async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  try{
+    await p.addInitScript(()=>{
+      window.isTauri=true;window.__msiCalls=[];
+      const code="{A1234567-1234-ABCD-1111-123456789ABC}",id="hklm/64/"+code.toLowerCase();
+      const exe=["C:\\Windows\\System32\\msiexec.exe",2048,"a".repeat(64),code];
+      const app={registration_id:id,app_name:"MSI Fixture",version:"1",publisher:"Vendor",location:"",sources:[id],msi_product_code:code};
+      const base={operation_id:"msi-fixture",installer_display:exe[0],bytes:exe[1],sha256:exe[2],requested_unix:1700000000,registered_app:app};
+      const running={...base,outcome:{Running:{pid:123,started_unix:1700000001}}};
+      const ended={...base,outcome:{Exited:{pid:123,started_unix:1700000001,finished_unix:1700000002,exit_code:3010,succeeded:false}}};
+      let launched=false;
+      window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        window.__msiCalls.push({cmd,args});
+        if(cmd==="inventory")return {apps:[{name:"MSI Fixture",publisher:"Vendor",version:"1",location:"",kib:null,sources:["HKLM/64/"+code],registration_id:id}],warnings:[]};
+        if(cmd==="uninstaller_poll")return launched?[ended,false]:null;
+        if(cmd==="uninstaller_choose_registered")return exe;
+        if(cmd==="uninstaller_launch_selected"){launched=true;return [running,true];}
+        if(cmd==="uninstaller_check_registration")return true;
+        throw Error("unexpected "+cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("button.row").click();await p.getByRole("button",{name:"卸载",exact:true}).click();
+    await p.getByRole("button",{name:"识别登记卸载器",exact:true}).click();
+    await p.getByText(/Windows Installer 产品：\{A1234567-1234-ABCD-1111-123456789ABC\}/).waitFor();
+    await p.getByRole("button",{name:"确认启动卸载器",exact:true}).click();
+    await p.getByText(/父进程 PID 123/).waitFor();
+    await p.getByRole("button",{name:"刷新卸载器状态",exact:true}).click();
+    await p.getByText(/MSI 需要重启后完成/).waitFor();
+    await p.getByRole("button",{name:"检查原卸载登记",exact:true}).click();
+    await p.getByText(/原登记键已全部不存在/).waitFor();
+    assert.equal(await p.getByRole("button",{name:"查看关联残留基线",exact:true}).count(),0);
+    const calls=await p.evaluate(()=>window.__msiCalls);
+    assert.deepEqual(calls.find(c=>c.cmd==="uninstaller_launch_selected").args??{},{});
+  }finally{await p.close();}
+});

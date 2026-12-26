@@ -121,6 +121,22 @@ pub fn launch_installer(candidate: &InstallerCandidate) -> Result<InstallerProce
 }
 
 /// Maximum length of a canonical installer launch operation identifier.
+/// Direct invocation of the OS-resolved Windows Installer executable, with
+/// only a strict product code and fixed removal/no-restart options. Caller
+/// has confirmed the registered product identity and exact executable.
+#[cfg(windows)]
+pub fn launch_msi_product(candidate:&InstallerCandidate,product_code:&str)->Result<InstallerProcess,String>{
+    use crate::msi_product::{fixed_msi_args,product_state,system_installer_candidate};
+    let args=fixed_msi_args(product_code)?;
+    if system_installer_candidate()?!=*candidate||product_state(product_code)?!=5{
+        return Err("Windows Installer 程序或已安装产品状态发生变化，请重新识别".into());
+    }
+    candidate.verify_unchanged()?;
+    let parent=candidate.path().parent().ok_or("missing Windows Installer parent")?;
+    let child=std::process::Command::new(candidate.path()).args(args).current_dir(parent).spawn()
+        .map_err(|e|format!("MSI 卸载程序启动失败：{e}"))?;
+    Ok(InstallerProcess{child})
+}
 pub const MAX_OPERATION_ID_LEN: usize = 128;
 /// Maximum length of an installer display name carried in an audit record.
 pub const MAX_INSTALLER_DISPLAY_LEN: usize = 256;
@@ -152,6 +168,8 @@ pub struct RegisteredUninstallApp {
     pub publisher:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub location:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub msi_product_code:Option<String>,
     pub sources:Vec<String>,
 }
 impl RegisteredUninstallApp {
@@ -168,6 +186,12 @@ impl RegisteredUninstallApp {
             self.sources.iter().any(|s|!valid_key(s))||self.sources.windows(2).any(|w|w[0]>=w[1])||
             self.sources.first()!=Some(&self.registration_id){
             return Err("invalid registered uninstall app metadata".into());
+        }
+        if let Some(code)=&self.msi_product_code{
+            let canonical=crate::msi_product::canonical_product_code(code)?;
+            if &canonical!=code||self.sources.iter().any(|source|{
+                source.splitn(3,'/').nth(2).and_then(|key|crate::msi_product::canonical_product_code(key).ok()).as_deref()!=Some(code.as_str())
+            }){return Err("invalid MSI product code in uninstall audit".into());}
         }
         Ok(())
     }

@@ -4,7 +4,7 @@ use appnest_core::{
     backup_manifest::{BackupManifest,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES},
     selected_content::observe_selected_files,
     quarantine::{quarantine_selected,validate_quarantine_roots},
-    installer::{InstallerCandidate,InstallerLaunchAudit,InstallerProcess,LaunchOutcome,RegisteredUninstallApp,launch_installer},
+    installer::{InstallerCandidate,InstallerLaunchAudit,InstallerProcess,LaunchOutcome,RegisteredUninstallApp,launch_installer,launch_msi_product},
     registered_uninstaller::RegisteredUninstaller,windows,
     storage::{Store,AppContentBaseline},
 };
@@ -135,7 +135,7 @@ pub async fn uninstaller_choose(app:AppHandle)->Result<Option<(String,u64,String
 }
 
 #[tauri::command]
-pub async fn uninstaller_choose_registered(app:AppHandle,registration_id:String)->Result<(String,u64,String),String>{
+pub async fn uninstaller_choose_registered(app:AppHandle,registration_id:String)->Result<(String,u64,String,Option<String>),String>{
     tauri::async_runtime::spawn_blocking(move||{
         let id=super::canonical_registration_id(&registration_id)?;
         let state=app.state::<QuarantineUiState>();
@@ -146,7 +146,7 @@ pub async fn uninstaller_choose_registered(app:AppHandle,registration_id:String)
         let candidate=&r.candidate;
         let display=candidate.path().to_str().ok_or("invalid executable path")?.to_owned();
         if display.chars().count()>256||display.chars().any(char::is_control){return Err("卸载器路径超过审计长度或含控制字符".into());}
-        let result=(display,candidate.bytes(),candidate.sha256_hex());
+        let result=(display,candidate.bytes(),candidate.sha256_hex(),r.msi_product_code.clone());
         s.uninstaller=Some(candidate.clone());s.registered=Some(r);
         Ok(result)
     }).await.map_err(|e|e.to_string())?
@@ -162,7 +162,11 @@ pub async fn uninstaller_check_registration(app:AppHandle,registration_id:String
         let registered=row.registered_app.ok_or("手动选择的卸载器没有绑定应用登记")?;
         if registered.registration_id!=id{return Err("卸载审计不属于当前应用".into());}
         registered.validate()?;
-        windows::registered_uninstall_keys_absent(&registered.sources)
+        if !windows::registered_uninstall_keys_absent(&registered.sources)?{return Ok(false);}
+        if let Some(code)=registered.msi_product_code.as_deref(){
+            return Ok(appnest_core::msi_product::product_state(code)? == -1);
+        }
+        Ok(true)
     }).await.map_err(|e|e.to_string())?
 }
 /// A fixed Windows Settings link, never a registry command or renderer path.
@@ -189,7 +193,14 @@ pub async fn uninstaller_launch_selected(app:AppHandle)->Result<UninstallStatus,
         let candidate=s.uninstaller.clone().ok_or("先选择卸载器")?;
         let display=candidate.path().to_str().ok_or("invalid executable path")?;
         let hash=candidate.sha256_hex();
-        let context=if let Some(r)=s.registered.as_ref(){format!("应用：{} {}\n登记：{}\n仅为登记路径候选，不证明发行者身份。\n",r.app_name,r.version,r.registration_id)}else{String::new()};
+        let msi_code=s.registered.as_ref().and_then(|r|r.msi_product_code.clone());
+        let context=if let Some(r)=s.registered.as_ref(){
+            let mut text=format!("应用：{} {}\n登记：{}\n",r.app_name,r.version,r.registration_id);
+            if let Some(code)=&msi_code{
+                text.push_str(&format!("Windows Installer 产品：{code}\n固定系统 msiexec /x <产品代码> /norestart，不静默卸载、不请求标准自动重启。\n"));
+            }else{text.push_str("仅为登记路径候选，不证明发行者身份。\n");}
+            text
+        }else{String::new()};
         let message=format!("{}仅直接启动您明确选择的 EXE，以当前用户权限，不使用 shell、任意参数或自动提权。该程序可修改或清除软件与数据；SHA256 不是发行者认证。请确认是您信任的官方卸载器且已备份必要数据。\n\n路径：{display}\n大小：{} 字节\nSHA256：{hash}\n\n确认启动？",context,candidate.bytes());
         if !app.dialog().message(message).title("AppNest 启动卸载器").buttons(MessageDialogButtons::OkCancel).blocking_show(){
             return Err("用户取消启动卸载器".into());
@@ -200,13 +211,14 @@ pub async fn uninstaller_launch_selected(app:AppHandle)->Result<UninstallStatus,
             // Re-read exact registrations and fingerprint after the native
             // confirmation; changed/reused registration or executable fails closed.
             if windows::registered_uninstaller(&r.registration_id)?!=*r{return Err("登记卸载器或应用身份发生变化，请重新识别".into());}
-            let registered=RegisteredUninstallApp{registration_id:r.registration_id.clone(),app_name:r.app_name.clone(),version:r.version.clone(),publisher:Some(r.publisher.clone()),location:Some(r.location.clone()),sources:r.sources.clone()};
+            let registered=RegisteredUninstallApp{registration_id:r.registration_id.clone(),app_name:r.app_name.clone(),version:r.version.clone(),publisher:Some(r.publisher.clone()),location:Some(r.location.clone()),msi_product_code:r.msi_product_code.clone(),sources:r.sources.clone()};
             store.prepare_registered_uninstaller_launch(&id,display,candidate.bytes(),&hash,requested,registered).map_err(|e|e.to_string())?;
         }else{
             store.prepare_uninstaller_launch(&id,display,candidate.bytes(),&hash,requested).map_err(|e|e.to_string())?;
         }
         s.uninstall_id=Some(id.clone());s.uninstaller=None;s.registered=None;s.residual=None;s.preview=None;
-        match launch_installer(&candidate){
+        let launched=match msi_code.as_deref(){Some(code)=>launch_msi_product(&candidate,code),None=>launch_installer(&candidate)};
+        match launched{
             Ok(process)=>{
                 let pid=process.pid();
                 let started=unix_now().unwrap_or(requested).max(requested);
@@ -263,6 +275,7 @@ fn require_old_registration_absent(store:&Store,operation_id:&str)->Result<(),St
     if !windows::registered_uninstall_keys_absent(&app.sources)?{
         return Err("原登记键仍存在，不能生成关联残留清单".into());
     }
+    if let Some(code)=app.msi_product_code.as_deref(){if appnest_core::msi_product::product_state(code)? != -1{return Err("Windows Installer 产品仍有登记状态，继续保护残留".into());}}
     Ok(())
 }
 fn normalized_location(s:&str)->Option<PathBuf>{

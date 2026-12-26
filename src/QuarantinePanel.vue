@@ -4,6 +4,7 @@ import {demo,chooseQuarantineSource,chooseQuarantineVault,chooseQuarantineFiles,
 const props=defineProps<{app?:App,auditId?:string}>();
 const registrationId=computed(()=>props.app?.registration_id||"");
 const registeredSelection=ref(false),registrationAbsent=ref<boolean|null>(null);
+const successfulExit=computed(()=>typeof last.value?.[0].outcome==="object"&&"Exited" in last.value[0].outcome&&last.value[0].outcome.Exited.succeeded);
 const matchingExited=computed(()=>!!registrationId.value&&last.value?.[0].registered_app?.registration_id===registrationId.value&&typeof last.value?.[0].outcome==="object"&&"Exited" in last.value[0].outcome);
 async function detectExe(){await run(async()=>{
   uninstaller.value=null;registeredSelection.value=false;registrationAbsent.value=null;
@@ -63,7 +64,7 @@ const outcomeText=computed(()=>{
   if(!o)return "尚无启动记录";
   if(o==="Prepared")return "已准备，启动结果未确认";
   if("Running" in o)return "父进程 PID "+o.Running.pid+" · "+(last.value?.[1]?"本次正在追踪":"历史记录，未重新连接进程");
-  if("Exited" in o)return "父进程已退出 · 退出码 "+(o.Exited.exit_code??"未知");
+  if("Exited" in o){if(last.value?.[0].registered_app?.msi_product_code&&o.Exited.exit_code===3010)return "MSI 需要重启后完成（3010），暂不允许关联残留清理";return "父进程已退出 · 退出码 "+(o.Exited.exit_code??"未知");}
   return "启动失败："+o.LaunchFailed.reason;
 });
 onMounted(async()=>{if(!demo){await refreshExe();if(props.auditId)await loadResiduals(props.auditId);}});
@@ -74,8 +75,8 @@ onMounted(async()=>{if(!demo){await refreshExe();if(props.auditId)await loadResi
   <p v-if="demo">演示模式不可执行真实文件操作。</p>
   <section>
     <h2>启动官方卸载器</h2>
-    <p>支持识别当前应用安装目录内的独立登记 EXE 或手动选择可信 EXE；不执行任意登记命令、不自动提权、不验证发行者。卸载器自身可能删除数据；请确认已备份。</p>
-    <p v-if="registrationId">当前应用：{{app?.name}} · {{app?.version||"未知版本"}}。登记含参数、MSI、来源不一致或路径不受支持时，使用系统卸载；AppNest 不会猜测执行命令。</p>
+    <p>支持识别当前应用安装目录内的独立登记 EXE、正规 MSI 产品或手动选择可信 EXE；不执行任意登记命令、不自动提权、不验证发行者。卸载器自身可能删除数据；请确认已备份。</p>
+    <p v-if="registrationId">当前应用：{{app?.name}} · {{app?.version||"未知版本"}}。登记含不受支持的参数、MSI 产品身份/上下文无法确认、来源不一致或路径不受支持时，使用系统卸载；AppNest 不会猜测执行命令。</p>
     <header>
       <button v-if="registrationId" :disabled="demo||busy||blocked" @click="detectExe">识别登记卸载器</button>
       <button :disabled="demo||busy||blocked" @click="openSettings">打开 Windows 已安装应用</button>
@@ -85,14 +86,15 @@ onMounted(async()=>{if(!demo){await refreshExe();if(props.auditId)await loadResi
     </header>
     <div v-if="uninstaller">
       <p v-if="registeredSelection">来自当前应用登记，经指纹核验；请独立确认来源。</p>
+      <p v-if="uninstaller[3]">Windows Installer 产品：{{uninstaller[3]}} · 使用系统 MSI 卸载，不静默、不自动请求重启。</p>
       <p>已选：{{uninstaller[0]}} · {{uninstaller[1]}} 字节</p>
       <p>SHA256：{{uninstaller[2]}}</p>
     </div>
     <p>{{outcomeText}}</p>
     <p v-if="last">审计：{{last[0].operation_id}}<span v-if="last[0].registered_app"> · 应用：{{last[0].registered_app.app_name}} {{last[0].registered_app.version}}</span></p>
     <button v-if="matchingExited" :disabled="demo||busy||blocked" @click="checkRegistration">检查原卸载登记</button>
-    <button v-if="matchingExited && registrationAbsent===true" :disabled="demo||busy||blocked" @click="last && loadResiduals(last[0].operation_id)">查看关联残留基线</button>
-    <p v-if="registrationAbsent===true">原登记键已全部不存在，仅是卸载线索；不代表软件、子进程或数据均已清除。</p>
+    <button v-if="matchingExited && successfulExit && registrationAbsent===true" :disabled="demo||busy||blocked" @click="last && loadResiduals(last[0].operation_id)">查看关联残留基线</button>
+    <p v-if="registrationAbsent===true">原登记键已全部不存在（MSI 同时检查产品状态），仅是卸载线索；不代表软件、子进程或数据均已清除。</p>
     <p v-else-if="registrationAbsent===false">仍发现原登记键，暂不能确认卸载状态。</p>
     <p v-if="refreshRequired">请先刷新状态；确认父进程是否已退出或启动操作已取消。</p>
     <p>只记录直接启动的父进程。退出码 0 不证明软件或子进程全部卸载完成，AppNest 不自动清理任何文件。</p>

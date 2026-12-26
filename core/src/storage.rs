@@ -1,5 +1,7 @@
 use crate::{
+    installation::InstallSession,
     inventory::{RegistrationLookupError, Report},
+    monitor::Observation,
     snapshot::Manifest,
     Resource,
 };
@@ -14,7 +16,8 @@ impl Store {
     }
     pub fn open(db: Connection) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS inventory(app TEXT PRIMARY KEY, resources TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY,app TEXT NOT NULL,captured INTEGER NOT NULL,resources TEXT NOT NULL);")?;
+ CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY,app TEXT NOT NULL,captured INTEGER NOT NULL,resources TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS install_observations(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);")?;
         Ok(Self(db))
     }
     pub fn record(&self, app: &str, items: &[Resource]) -> Result<()> {
@@ -78,5 +81,103 @@ impl Store {
             captured_unix,
             resources: serde_json::from_str(&json)?,
         })
+    }
+    /// 开始一次安装观察；重复的操作标识由主键拒绝，绝不覆盖已有记录。
+    pub fn begin_install_observation(
+        &self,
+        id: &str,
+        registration_id: Option<&str>,
+        started: i64,
+        baseline: Observation,
+    ) -> Result<InstallSession> {
+        let session = InstallSession::begin(id, registration_id, started, baseline)?;
+        let record = serde_json::to_string(&session)?;
+        self.0.execute(
+            "INSERT INTO install_observations(operation_id,status,record) VALUES(?1,?2,?3)",
+            params![&session.operation_id, session.status(), &record],
+        )?;
+        Ok(session)
+    }
+    /// 读取已存储的安装观察；记录中的标识与状态必须与行一致。
+    pub fn installation_observation(&self, id: &str) -> Result<Option<InstallSession>> {
+        let row: Option<(String, String)> = self
+            .0
+            .query_row(
+                "SELECT status,record FROM install_observations WHERE operation_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((status, record)) = row else {
+            return Ok(None);
+        };
+        let session: InstallSession = serde_json::from_str(&record)?;
+        session.validate()?;
+        if session.operation_id != id || session.status() != status {
+            return Err(format!("install observation {} has inconsistent state", id).into());
+        }
+        Ok(Some(session))
+    }
+    pub fn complete_install_observation(
+        &mut self,
+        id: &str,
+        finished: i64,
+        after: Observation,
+        registration_id: Option<&str>,
+    ) -> Result<InstallSession> {
+        self.transition_install_observation(id, |s| s.complete(finished, after, registration_id))
+    }
+    pub fn fail_install_observation(
+        &mut self,
+        id: &str,
+        finished: i64,
+        reason: &str,
+    ) -> Result<InstallSession> {
+        self.transition_install_observation(id, |s| s.fail(finished, reason))
+    }
+    pub fn cancel_install_observation(
+        &mut self,
+        id: &str,
+        finished: i64,
+        reason: &str,
+    ) -> Result<InstallSession> {
+        self.transition_install_observation(id, |s| s.cancel(finished, reason))
+    }
+    /// 在事务内读取现有行、应用领域状态转换、序列化并以 pending 为条件更新。
+    fn transition_install_observation<F>(&mut self, id: &str, apply: F) -> Result<InstallSession>
+    where
+        F: FnOnce(&mut InstallSession) -> std::result::Result<(), String>,
+    {
+        let tx = self.0.transaction()?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT status,record FROM install_observations WHERE operation_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((status, record)) = row else {
+            return Err(format!("unknown install observation: {}", id).into());
+        };
+        let mut session: InstallSession = serde_json::from_str(&record)?;
+        session.validate()?;
+        if session.operation_id != id || session.status() != status {
+            return Err(format!("install observation {} has inconsistent state", id).into());
+        }
+        if status != "pending" {
+            return Err(format!("install observation {} is not pending", id).into());
+        }
+        apply(&mut session)?;
+        let status = session.status();
+        let record = serde_json::to_string(&session)?;
+        let updated = tx.execute(
+            "UPDATE install_observations SET status=?2,record=?3 WHERE operation_id=?1 AND status='pending'",
+            params![id, status, &record],
+        )?;
+        if updated != 1 {
+            return Err(format!("install observation {} was not pending", id).into());
+        }
+        tx.commit()?;
+        Ok(session)
     }
 }

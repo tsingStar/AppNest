@@ -13,6 +13,8 @@
 
 use super::Resource;
 
+use serde::{Deserialize, Serialize};
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -42,21 +44,21 @@ pub trait Observer {
 }
 
 /// Recorded metadata for a single file at observation time.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileStamp {
     pub bytes: u64,
     pub modified: Option<SystemTime>,
 }
 
 /// A recorded set of files under a single root.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
     pub root: PathBuf,
     pub files: BTreeMap<PathBuf, FileStamp>,
 }
 
 /// The kind of difference observed for a relative path.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeKind {
     Created,
     MetadataChanged,
@@ -64,7 +66,7 @@ pub enum ChangeKind {
 }
 
 /// A single observed difference between two observations.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub relative: PathBuf,
     pub kind: ChangeKind,

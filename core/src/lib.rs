@@ -1,3 +1,4 @@
+pub mod installation;
 pub mod inventory;
 pub mod monitor;
 pub mod storage;

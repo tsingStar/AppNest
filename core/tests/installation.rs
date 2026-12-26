@@ -1,0 +1,217 @@
+use appnest_core::installation::{InstallOutcome, InstallSession};
+use appnest_core::monitor::{ChangeKind, FileStamp, Observation};
+
+use std::collections::BTreeMap;
+use std::env;
+use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
+
+fn root() -> PathBuf {
+    env::temp_dir().join("synthetic")
+}
+
+fn stamp(bytes: u64, secs: u64) -> FileStamp {
+    FileStamp {
+        bytes,
+        modified: Some(UNIX_EPOCH + Duration::from_secs(secs)),
+    }
+}
+
+fn obs(entries: &[(&str, FileStamp)]) -> Observation {
+    let mut files = BTreeMap::new();
+    for (name, stamp) in entries {
+        files.insert(PathBuf::from(name), stamp.clone());
+    }
+    Observation { root: root(), files }
+}
+
+#[test]
+fn begin_pending_unbound_then_complete_binds_registration() {
+    let mut session =
+        InstallSession::begin("op-1", None, 100, obs(&[("a.txt", stamp(1, 10))])).unwrap();
+    assert!(session.registration_id.is_none());
+    assert_eq!(session.status(), "pending");
+    assert!(matches!(session.outcome, InstallOutcome::Pending));
+
+    let after = obs(&[("a.txt", stamp(2, 20)), ("b.txt", stamp(3, 30))]);
+    session
+        .complete(200, after.clone(), Some("hkcu/64/test"))
+        .unwrap();
+    assert_eq!(session.status(), "completed");
+    assert_eq!(session.registration_id.as_deref(), Some("hkcu/64/test"));
+    match &session.outcome {
+        InstallOutcome::Completed {
+            finished_unix,
+            after: recorded,
+            changes,
+        } => {
+            assert_eq!(*finished_unix, 200);
+            assert_eq!(recorded, &after);
+            assert_eq!(changes.len(), 2);
+            assert_eq!(changes[0].relative, PathBuf::from("a.txt"));
+            assert_eq!(changes[0].kind, ChangeKind::MetadataChanged);
+            assert_eq!(changes[1].relative, PathBuf::from("b.txt"));
+            assert_eq!(changes[1].kind, ChangeKind::Created);
+        }
+        other => panic!("expected completed outcome, got {:?}", other),
+    }
+    session.validate().unwrap();
+
+    let snapshot = session.clone();
+    assert!(session.complete(300, after, None).is_err());
+    assert_eq!(session, snapshot);
+}
+
+#[test]
+fn conflicting_completions_fail_without_mutation() {
+    let mut session = InstallSession::begin(
+        "op-2",
+        Some("hkcu/64/test"),
+        100,
+        obs(&[("a.txt", stamp(1, 10))]),
+    )
+    .unwrap();
+    let snapshot = session.clone();
+    let after = obs(&[("a.txt", stamp(2, 20))]);
+
+    let mut foreign_root = after.clone();
+    foreign_root.root = root().join("nested");
+    assert!(session.complete(200, foreign_root, None).is_err());
+    assert_eq!(session, snapshot);
+
+    assert!(session.complete(50, after.clone(), None).is_err());
+    assert_eq!(session, snapshot);
+
+    assert!(session
+        .complete(200, after.clone(), Some("hklm/32/other"))
+        .is_err());
+    assert_eq!(session, snapshot);
+
+    assert!(session
+        .complete(200, after.clone(), Some("HKCU/64/test"))
+        .is_err());
+    assert_eq!(session, snapshot);
+
+    session.complete(200, after, None).unwrap();
+    assert_eq!(session.registration_id.as_deref(), Some("hkcu/64/test"));
+    session.validate().unwrap();
+}
+
+#[test]
+fn fail_and_cancel_are_terminal_with_validated_reason_and_time() {
+    let baseline = obs(&[("a.txt", stamp(1, 10))]);
+
+    let mut failed = InstallSession::begin("op-fail", None, 100, baseline.clone()).unwrap();
+    let pending = failed.clone();
+    assert!(failed.fail(50, "boom").is_err());
+    assert_eq!(failed, pending);
+    assert!(failed.fail(200, "   ").is_err());
+    assert_eq!(failed, pending);
+    assert!(failed.fail(200, &"x".repeat(513)).is_err());
+    assert_eq!(failed, pending);
+
+    failed.fail(200, "disk gone").unwrap();
+    assert_eq!(failed.status(), "failed");
+    match &failed.outcome {
+        InstallOutcome::Failed {
+            finished_unix,
+            reason,
+        } => {
+            assert_eq!(*finished_unix, 200);
+            assert_eq!(reason, "disk gone");
+        }
+        other => panic!("expected failed outcome, got {:?}", other),
+    }
+    failed.validate().unwrap();
+
+    let failed_snapshot = failed.clone();
+    assert!(failed.fail(300, "again").is_err());
+    assert!(failed.cancel(300, "later").is_err());
+    assert!(failed.complete(300, obs(&[]), None).is_err());
+    assert_eq!(failed, failed_snapshot);
+
+    let mut cancelled = InstallSession::begin("op-cancel", None, 100, baseline).unwrap();
+    let pending = cancelled.clone();
+    assert!(cancelled.cancel(99, "early").is_err());
+    assert_eq!(cancelled, pending);
+    assert!(cancelled.cancel(100, "").is_err());
+    assert_eq!(cancelled, pending);
+
+    cancelled.cancel(100, "user aborted").unwrap();
+    assert_eq!(cancelled.status(), "cancelled");
+    match &cancelled.outcome {
+        InstallOutcome::Cancelled {
+            finished_unix,
+            reason,
+        } => {
+            assert_eq!(*finished_unix, 100);
+            assert_eq!(reason, "user aborted");
+        }
+        other => panic!("expected cancelled outcome, got {:?}", other),
+    }
+    cancelled.validate().unwrap();
+
+    let cancelled_snapshot = cancelled.clone();
+    assert!(cancelled.cancel(200, "twice").is_err());
+    assert!(cancelled.fail(200, "nope").is_err());
+    assert!(cancelled.complete(200, obs(&[]), None).is_err());
+    assert_eq!(cancelled, cancelled_snapshot);
+}
+
+#[test]
+fn durable_install_observation_transitions() {
+    use appnest_core::storage::Store;
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("audit.sqlite");
+    let baseline = obs(&[("a.txt", stamp(1, 10))]);
+    let pending = {
+        let store = Store::open_path(&db).unwrap();
+        let pending = store.begin_install_observation("audit-1", None, 100, baseline.clone()).unwrap();
+        assert!(store.begin_install_observation("audit-1", None, 101, obs(&[])).is_err());
+        store.begin_install_observation("audit-fail", None, 100, baseline.clone()).unwrap();
+        store.begin_install_observation("audit-cancel", None, 100, baseline.clone()).unwrap();
+        pending
+    };
+    let after = obs(&[("a.txt", stamp(2, 20)), ("b.txt", stamp(3, 30))]);
+    let (completed, failed, cancelled) = {
+        let mut store = Store::open_path(&db).unwrap();
+        assert_eq!(store.installation_observation("audit-1").unwrap(), Some(pending.clone()));
+        let mut wrong = after.clone();
+        wrong.root = wrong.root.join("other");
+        assert!(store.complete_install_observation("audit-1", 200, wrong, None).is_err());
+        assert_eq!(store.installation_observation("audit-1").unwrap(), Some(pending));
+        let completed = store.complete_install_observation("audit-1", 200, after, Some("hkcu/64/test")).unwrap();
+        assert!(store.fail_install_observation("audit-1", 201, "late").is_err());
+        assert!(store.complete_install_observation("missing", 200, obs(&[]), None).is_err());
+        let failed = store.fail_install_observation("audit-fail", 200, "scan failed").unwrap();
+        let cancelled = store.cancel_install_observation("audit-cancel", 200, "cancelled").unwrap();
+        (completed, failed, cancelled)
+    };
+    let store = Store::open_path(&db).unwrap();
+    assert_eq!(store.installation_observation("audit-1").unwrap(), Some(completed));
+    assert_eq!(store.installation_observation("audit-fail").unwrap(), Some(failed));
+    assert_eq!(store.installation_observation("audit-cancel").unwrap(), Some(cancelled));
+    assert_eq!(store.installation_observation("missing").unwrap(), None);
+}
+
+#[test]
+fn inconsistent_audit_record_is_rejected() {
+    use appnest_core::storage::Store;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("inconsistent.sqlite");
+    let mut session = {
+        let mut store = Store::open_path(&path).unwrap();
+        store.begin_install_observation("op-check", None, 10, obs(&[("a.txt", stamp(1, 1))])).unwrap();
+        store.complete_install_observation("op-check", 20, obs(&[("a.txt", stamp(2, 2))]), None).unwrap()
+    };
+    if let InstallOutcome::Completed { changes, .. } = &mut session.outcome {
+        changes.clear();
+    } else { panic!("expected completed session"); }
+    assert!(session.validate().is_err());
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("UPDATE install_observations SET record=?1 WHERE operation_id='op-check'", [serde_json::to_string(&session).unwrap()]).unwrap();
+    }
+    let store = Store::open_path(&path).unwrap();
+    assert!(store.installation_observation("op-check").is_err());
+}

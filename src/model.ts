@@ -237,3 +237,7 @@ export const chooseQuarantineSource=()=>backupCommand<string|null>("quarantine_c
 export const chooseQuarantineVault=()=>backupCommand<string|null>("quarantine_choose_vault");
 export const chooseQuarantineFiles=()=>backupCommand<QuarantinePreview|null>("quarantine_choose_files");
 export const applyQuarantine=()=>backupCommand<[number,string]>("quarantine_apply");
+export type UninstallerStatus=[InstallerLaunchAudit,boolean];
+export const chooseUninstaller=()=>backupCommand<InstallerCandidate|null>("uninstaller_choose");
+export const launchUninstaller=()=>backupCommand<UninstallerStatus>("uninstaller_launch_selected");
+export const pollUninstaller=()=>backupCommand<UninstallerStatus|null>("uninstaller_poll");

@@ -490,6 +490,7 @@ test("quarantine requires explicit roots, all selected files and fresh native co
     window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
       if(cmd==="inventory")return {apps:[],warnings:[]};
       window.__quarantineCalls.push({cmd,args});
+      if(cmd==="uninstaller_poll")return null;
       if(cmd==="quarantine_choose_source")return "D:\\source";
       if(cmd==="quarantine_choose_vault")return "D:\\vault";
       if(cmd==="quarantine_choose_files"){
@@ -525,5 +526,54 @@ test("quarantine requires explicit roots, all selected files and fresh native co
     const calls=await p.evaluate(()=>window.__quarantineCalls);
     assert.equal(calls.filter(c=>c.cmd==="quarantine_apply").length,2);
     assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+  }finally{await p.close();}
+});
+test("official uninstaller launch remains explicit and blocks quarantine until observed exit",async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:800}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__uninstallCalls=[];
+    let attempts=0,running=false;
+    const row=outcome=>({operation_id:"uninstall-fixture",installer_display:"D:\\fixture\\uninstall.exe",bytes:128,sha256:"a".repeat(64),requested_unix:10,outcome});
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      window.__uninstallCalls.push({cmd,args});
+      if(cmd==="uninstaller_poll"){
+        if(running){running=false;return [row({Exited:{pid:123,started_unix:11,finished_unix:12,exit_code:0,succeeded:true}}),false];}
+        return null;
+      }
+      if(cmd==="quarantine_choose_source")return "D:\\source";
+      if(cmd==="quarantine_choose_vault")return "D:\\vault";
+      if(cmd==="uninstaller_choose")return ["D:\\fixture\\uninstall.exe",128,"a".repeat(64)];
+      if(cmd==="uninstaller_launch_selected"){
+        if(++attempts===1)throw Error("用户取消启动卸载器");
+        running=true;return [row({Running:{pid:123,started_unix:11}}),true];
+      }
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"卸载与回收站",exact:true}).click();
+    const b=name=>p.getByRole("button",{name,exact:true});
+    assert.ok(await b("确认启动卸载器").isDisabled());
+    await b("选择残留文件根").click();await b("选择回收库").click();
+    await b("选择卸载器 EXE").click();
+    await p.getByText(/SHA256：a{64}/).waitFor();
+    await b("确认启动卸载器").click();
+    await p.getByRole("alert").filter({hasText:"用户取消启动卸载器"}).waitFor();
+    assert.ok(await b("逐个选择文件并预览").isDisabled());
+    await b("刷新卸载器状态").click();
+    await b("确认启动卸载器").click();
+    await p.getByText("父进程 PID 123 · 本次正在追踪",{exact:true}).waitFor();
+    assert.ok(await b("选择卸载器 EXE").isDisabled());
+    assert.ok(await b("逐个选择文件并预览").isDisabled());
+    await b("刷新卸载器状态").click();
+    await p.getByText("父进程已退出 · 退出码 0",{exact:true}).waitFor();
+    assert.ok(!(await b("逐个选择文件并预览").isDisabled()));
+    const calls=await p.evaluate(()=>window.__uninstallCalls);
+    assert.equal(calls.filter(c=>c.cmd==="uninstaller_launch_selected").length,2);
+    assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+    assert.ok(calls.every(c=>c.cmd!=="quarantine_apply"));
   }finally{await p.close();}
 });

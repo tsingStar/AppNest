@@ -129,7 +129,10 @@ fn main() {
             quarantine_ui::quarantine_choose_source,
             quarantine_ui::quarantine_choose_vault,
             quarantine_ui::quarantine_choose_files,
-            quarantine_ui::quarantine_apply
+            quarantine_ui::quarantine_apply,
+            quarantine_ui::uninstaller_choose,
+            quarantine_ui::uninstaller_launch_selected,
+            quarantine_ui::uninstaller_poll
         ])
         .run(tauri::generate_context!())
         .expect("AppNest startup failed");

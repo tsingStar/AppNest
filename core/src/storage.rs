@@ -21,6 +21,7 @@ impl Store {
  CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY,app TEXT NOT NULL,captured INTEGER NOT NULL,resources TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS install_observations(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS install_launches(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS uninstall_launches(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS install_registration_evidence(operation_id TEXT PRIMARY KEY NOT NULL,baseline TEXT NOT NULL,baseline_unix INTEGER NOT NULL,after TEXT,after_unix INTEGER);")?;
         Ok(Self(db))
     }
@@ -276,10 +277,42 @@ impl Store {
     /// Reads a stored launch audit; the record's identifier and status must
     /// match the row and the audit must fully validate.
     pub fn installer_launch(&self, id: &str) -> Result<Option<InstallerLaunchAudit>> {
+        self.read_launch_audit(id,false)
+    }
+    pub fn prepare_uninstaller_launch(&mut self,id:&str,display:&str,bytes:u64,sha256:&str,requested_unix:i64)->Result<InstallerLaunchAudit>{
+        let audit=InstallerLaunchAudit::prepare(id,display,bytes,sha256,requested_unix)?;
+        let record=serde_json::to_string(&audit)?;
+        self.0.execute(
+            "INSERT INTO uninstall_launches(operation_id,status,record) VALUES(?1,?2,?3)",
+            params![&audit.operation_id,audit.status(),&record],
+        )?;
+        Ok(audit)
+    }
+    pub fn uninstaller_launch(&self,id:&str)->Result<Option<InstallerLaunchAudit>>{
+        self.read_launch_audit(id,true)
+    }
+    pub fn latest_uninstaller_launch(&self)->Result<Option<InstallerLaunchAudit>>{
+        let id:Option<String>=self.0.query_row(
+            "SELECT operation_id FROM uninstall_launches ORDER BY rowid DESC LIMIT 1",[],|r|r.get(0)
+        ).optional()?;
+        match id{Some(id)=>self.uninstaller_launch(&id),None=>Ok(None)}
+    }
+    pub fn record_uninstaller_started(&mut self,id:&str,pid:u32,started_unix:i64)->Result<InstallerLaunchAudit>{
+        self.transition_launch(id,true,|a|a.started(pid,started_unix))
+    }
+    pub fn record_uninstaller_exit(&mut self,id:&str,finished_unix:i64,exit_code:Option<i32>,succeeded:bool)->Result<InstallerLaunchAudit>{
+        self.transition_launch(id,true,|a|a.exited(finished_unix,exit_code,succeeded))
+    }
+    pub fn record_uninstaller_launch_failure(&mut self,id:&str,finished_unix:i64,reason:&str)->Result<InstallerLaunchAudit>{
+        self.transition_launch(id,true,|a|a.failed(finished_unix,reason))
+    }
+    fn read_launch_audit(&self,id:&str,uninstaller:bool)->Result<Option<InstallerLaunchAudit>>{
+        let sql=if uninstaller{"SELECT status,record FROM uninstall_launches WHERE operation_id=?1"}
+            else{"SELECT status,record FROM install_launches WHERE operation_id=?1"};
         let row: Option<(String, String)> = self
             .0
             .query_row(
-                "SELECT status,record FROM install_launches WHERE operation_id=?1",
+                sql,
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -300,7 +333,7 @@ impl Store {
         pid: u32,
         started_unix: i64,
     ) -> Result<InstallerLaunchAudit> {
-        self.transition_installer_launch(id, |a| a.started(pid, started_unix))
+        self.transition_launch(id,false, |a| a.started(pid, started_unix))
     }
     pub fn record_installer_exit(
         &mut self,
@@ -309,7 +342,7 @@ impl Store {
         exit_code: Option<i32>,
         succeeded: bool,
     ) -> Result<InstallerLaunchAudit> {
-        self.transition_installer_launch(id, |a| a.exited(finished_unix, exit_code, succeeded))
+        self.transition_launch(id,false, |a| a.exited(finished_unix, exit_code, succeeded))
     }
     pub fn record_installer_launch_failure(
         &mut self,
@@ -317,23 +350,28 @@ impl Store {
         finished_unix: i64,
         reason: &str,
     ) -> Result<InstallerLaunchAudit> {
-        self.transition_installer_launch(id, |a| a.failed(finished_unix, reason))
+        self.transition_launch(id,false, |a| a.failed(finished_unix, reason))
     }
     /// In one transaction loads the stored launch audit, validates it, applies
     /// a domain transition, and updates the row conditioned on its prior status.
     /// Exactly one row must change or the transaction fails.
-    fn transition_installer_launch<F>(
+    fn transition_launch<F>(
         &mut self,
         id: &str,
+        uninstaller: bool,
         apply: F,
     ) -> Result<InstallerLaunchAudit>
     where
         F: FnOnce(&mut InstallerLaunchAudit) -> std::result::Result<(), String>,
     {
+        let sql=if uninstaller{"SELECT status,record FROM uninstall_launches WHERE operation_id=?1"}
+            else{"SELECT status,record FROM install_launches WHERE operation_id=?1"};
+        let update=if uninstaller{"UPDATE uninstall_launches SET status=?2,record=?3 WHERE operation_id=?1 AND status=?4"}
+            else{"UPDATE install_launches SET status=?2,record=?3 WHERE operation_id=?1 AND status=?4"};
         let tx = self.0.transaction()?;
         let row: Option<(String, String)> = tx
             .query_row(
-                "SELECT status,record FROM install_launches WHERE operation_id=?1",
+                sql,
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -350,7 +388,7 @@ impl Store {
         let new_status = audit.status().to_string();
         let record = serde_json::to_string(&audit)?;
         let updated = tx.execute(
-            "UPDATE install_launches SET status=?2,record=?3 WHERE operation_id=?1 AND status=?4",
+            update,
             params![id, &new_status, &record, &status],
         )?;
         if updated != 1 {

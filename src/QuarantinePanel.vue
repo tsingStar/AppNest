@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import {computed,ref} from "vue";
-import {demo,chooseQuarantineSource,chooseQuarantineVault,chooseQuarantineFiles,applyQuarantine,type QuarantinePreview} from "./model";
+import {computed,ref,onMounted} from "vue";
+import {demo,chooseQuarantineSource,chooseQuarantineVault,chooseQuarantineFiles,applyQuarantine,chooseUninstaller,launchUninstaller,pollUninstaller,type QuarantinePreview,type InstallerCandidate,type UninstallerStatus} from "./model";
 const source=ref<string|null>(null),vault=ref<string|null>(null),preview=ref<QuarantinePreview|null>(null);
 const receipt=ref<[number,string]|null>(null),busy=ref(false),error=ref("");
+const uninstaller=ref<InstallerCandidate|null>(null),last=ref<UninstallerStatus|null>(null),refreshRequired=ref(!demo);
+const blocked=computed(()=>refreshRequired.value||last.value?.[1]===true);
 const ready=computed(()=>preview.value!==null&&preview.value[0]>=1&&preview.value[0]<=100&&preview.value[2].length===preview.value[0]);
 async function run(task:()=>Promise<void>){
   if(demo||busy.value)return;
@@ -12,12 +14,53 @@ async function run(task:()=>Promise<void>){
 async function pickSource(){await run(async()=>{const chosen=await chooseQuarantineSource();if(chosen!==null){source.value=chosen;preview.value=null;receipt.value=null;}});}
 async function pickVault(){await run(async()=>{const chosen=await chooseQuarantineVault();if(chosen!==null){vault.value=chosen;preview.value=null;receipt.value=null;}});}
 async function pickFiles(){await run(async()=>{preview.value=null;receipt.value=null;preview.value=await chooseQuarantineFiles();});}
-async function apply(){if(!ready.value)return;await run(async()=>{preview.value=null;receipt.value=null;receipt.value=await applyQuarantine();});}
+async function apply(){if(!ready.value||blocked.value)return;await run(async()=>{preview.value=null;receipt.value=null;receipt.value=await applyQuarantine();});}
+async function chooseExe(){await run(async()=>{uninstaller.value=null;uninstaller.value=await chooseUninstaller();});}
+async function launchExe(){
+  if(blocked.value||!uninstaller.value)return;
+  await run(async()=>{
+    preview.value=null;receipt.value=null;
+    refreshRequired.value=true;
+    last.value=await launchUninstaller();
+    uninstaller.value=null;
+    refreshRequired.value=false;
+  });
+}
+async function refreshExe(){
+  await run(async()=>{last.value=await pollUninstaller();refreshRequired.value=false;if(last.value?.[1])preview.value=null;});
+}
+const observedOutcome=computed(()=>last.value?.[0].outcome);
+const outcomeText=computed(()=>{
+  const o=observedOutcome.value;
+  if(!o)return "尚无启动记录";
+  if(o==="Prepared")return "已准备，启动结果未确认";
+  if("Running" in o)return "父进程 PID "+o.Running.pid+" · "+(last.value?.[1]?"本次正在追踪":"历史记录，未重新连接进程");
+  if("Exited" in o)return "父进程已退出 · 退出码 "+(o.Exited.exit_code??"未知");
+  return "启动失败："+o.LaunchFailed.reason;
+});
+onMounted(()=>{if(!demo)void refreshExe();});
 </script>
 <template>
   <header><h1>卸载与回收站 · 安全隔离</h1></header>
-  <p>请先通过软件自身的官方卸载流程卸载并关闭相关程序。AppNest 不推断共享数据的所有权，只隔离您逐个明确选中的普通文件。</p>
+  <p>可以明确选择软件自带的官方卸载器；请关闭相关程序并提前备份。AppNest 不推断共享数据的所有权，只隔离您逐个明确选中的普通文件。</p>
   <p v-if="demo">演示模式不可执行真实文件操作。</p>
+  <section>
+    <h2>启动官方卸载器</h2>
+    <p>仅支持您明确选择的普通 EXE，不执行登记中的任意命令、不自动提权、不验证发行者。卸载器自身可能删除数据；请确认已备份。</p>
+    <header>
+      <button :disabled="demo||busy||blocked" @click="chooseExe">选择卸载器 EXE</button>
+      <button class="blue" :disabled="demo||busy||blocked||!uninstaller" @click="launchExe">确认启动卸载器</button>
+      <button :disabled="demo||busy" @click="refreshExe">刷新卸载器状态</button>
+    </header>
+    <div v-if="uninstaller">
+      <p>已选：{{uninstaller[0]}} · {{uninstaller[1]}} 字节</p>
+      <p>SHA256：{{uninstaller[2]}}</p>
+    </div>
+    <p>{{outcomeText}}</p>
+    <p v-if="last">审计：{{last[0].operation_id}}</p>
+    <p v-if="refreshRequired">请先刷新状态；确认父进程是否已退出或启动操作已取消。</p>
+    <p>只记录直接启动的父进程。退出码 0 不证明软件或子进程全部卸载完成，AppNest 不自动清理任何文件。</p>
+  </section>
   <section>
     <h2>选择范围</h2>
     <p>残留文件所在根：{{source||"尚未选择"}}</p>
@@ -25,7 +68,7 @@ async function apply(){if(!ready.value)return;await run(async()=>{preview.value=
     <header>
       <button :disabled="demo||busy" @click="pickSource">选择残留文件根</button>
       <button :disabled="demo||busy" @click="pickVault">选择回收库</button>
-      <button :disabled="demo||busy||!source||!vault" @click="pickFiles">逐个选择文件并预览</button>
+      <button :disabled="demo||busy||blocked||!source||!vault" @click="pickFiles">逐个选择文件并预览</button>
     </header>
     <p>最多100个文件、4 GiB，拒绝链接、越界和变化后的文件。未选文件与未知资源不会移动。只读预览不修改数据。</p>
   </section>
@@ -33,7 +76,7 @@ async function apply(){if(!ready.value)return;await run(async()=>{preview.value=
     <h2>选中文件清单</h2>
     <p>已选 {{preview[0]}} 个文件 · {{preview[1]}} 字节</p>
     <ul><li v-for="([path,bytes],i) in preview[2]" :key="i">{{path}} — {{bytes}} 字节</li></ul>
-    <button class="blue" :disabled="demo||busy||!ready" @click="apply">确认移入回收站</button>
+    <button class="blue" :disabled="demo||busy||blocked||!ready" @click="apply">确认移入回收站</button>
     <p>再次原生确认并重新校验后才移动。不会永久删除、覆盖，也不会立即释放同一磁盘空间。失败可能保留部分移动和审计记录；取消后需要重新预览。</p>
   </section>
   <section v-if="receipt">

@@ -106,6 +106,16 @@ impl Store{
     pub fn managed_root_summaries(&self)->Result<Vec<ObservationSummary>>{
         list_bindings(&self.0)?.into_iter().map(|root|read_summary(&self.0,root)).collect()
     }
+    /// Summaries for one exact application only. Cross-app overlap is still
+    /// computed by list_bindings before filtering, and examples are cleared to
+    /// keep this narrow view minimal. No scanning or writes occur here.
+    pub fn managed_root_summaries_for(&self,registration_id:&str)->Result<Vec<ObservationSummary>>{
+        let mut summaries:Vec<ObservationSummary>=list_bindings(&self.0)?.into_iter()
+            .filter(|root|root.registration_id==registration_id)
+            .map(|root|read_summary(&self.0,root)).collect::<Result<_>>()?;
+        for summary in &mut summaries{summary.examples.clear();}
+        Ok(summaries)
+    }
     /// The user explicitly confirmed the exact stored root for this scan. Only
     /// metadata evidence is captured. Baseline is immutable, latest is bounded
     /// and replaced; unknown/shared files never become exclusive resources.

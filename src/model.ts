@@ -269,6 +269,7 @@ export type BoundRoot={id:string;registration_id:string;app_name:string;root_dis
 export type ManagedChangeCounts={created:number;changed:number;missing:number};
 export type ManagedObservation={root:BoundRoot;scans:number;last_unix:number|null;actual_root?:string|null;files:number;bytes:number;baseline:ManagedChangeCounts;previous:ManagedChangeCounts;examples:[string,"Created"|"MetadataChanged"|"Missing"][]};
 export async function managedList():Promise<ManagedObservation[]>{return demo?[]:invoke<ManagedObservation[]>("managed_list");}
+export async function managedAppResources(registrationId:string):Promise<ManagedObservation[]>{return demo?[]:invoke<ManagedObservation[]>("managed_app_resources",{registrationId});}
 export async function attachManagedRoot(registrationId:string):Promise<BoundRoot|null>{if(demo)throw new Error("演示模式不能关联目录");return invoke<BoundRoot|null>("managed_attach",{registrationId});}
 export async function scanManagedRoot(rootId:string):Promise<ManagedObservation>{if(demo)throw new Error("演示模式不能观察文件");return invoke<ManagedObservation>("managed_scan",{rootId});}
 export type ReleasePrepared=[string,string,string,number,number];

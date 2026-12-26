@@ -232,6 +232,7 @@ fn main() {
             managed_ui::managed_runtime_forget,
             managed_ui::managed_runtime_finalize_interrupted,
             managed_ui::managed_list,
+            managed_ui::managed_app_resources,
             managed_ui::managed_attach,
             managed_ui::managed_scan,
             managed_ui::managed_scan_migrated,

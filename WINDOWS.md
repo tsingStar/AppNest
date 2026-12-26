@@ -125,3 +125,7 @@ wix build -arch x64 -b fixtures -pdbtype none fixtures\acceptance_fixture_msi.wx
 - AppNest_0.1.5_x64-setup.exe：3554056 字节，未签名，SHA256 196B0758367AD8F87A1361EAC4962273346B7ADE4D286C3A4E68856FD3053315。
 - release appnest.exe：15408640 字节，未签名，SHA256 2F2C5F9052CCFA097AD26662A5C3E8C84A039463DC808B09C79E3BC78E29BBDA。
 - 更新隔离验收套件，复用逐字节一致的 0.1.4 两只无害 EXE 与真实惰性 MSI；保留 MSI 静态验证脚本和源文件，加入新版本 VM 验收清单。服务与任务均为只读线索，不推定所有权、运行状态或可清理。真实正向登记、实际安装、原生业务对话框、MSI 卸载、跨卷仍须可丢弃 VM 实测。
+
+## 应用详情已关联资源摘要
+
+138 项 Windows 核心串行、35 项模拟 UI、MSVC cargo check 与 Vue/Vite build 通过。合成核心记录确认两应用精确隔离、共享重叠保护、未观察状态与已观察历史分开、示例路径不返回；模拟 UI 验证仅显式点击读取当前登记 ID、错误跨应用行拒绝显示、切换应用清除旧资源、未知不当作零，不调用扫描或写操作。此源码尚未重新打包。

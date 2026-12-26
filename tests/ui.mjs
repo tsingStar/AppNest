@@ -1231,3 +1231,41 @@ test("completed install candidate association passes only evidence IDs and consu
     assert.ok(await p.getByRole("button",{name:"建立应用内容基线",exact:true}).isDisabled());
   }finally{await p.close();}
 });
+
+test("app detail reads only explicit selected application resource summaries and never scans or leaks a previous app",async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  try{
+    await p.addInitScript(()=>{
+      window.isTauri=true;window.__detailCalls=[];
+      const app=(name,id)=>({name,publisher:"Vendor",version:"1",location:"D:\\fixture-"+name,kib:null,sources:["HKCU/64/"+id],registration_id:"hkcu/64/"+id});
+      const zero={created:0,changed:0,missing:0};
+      const row=(id,path,shared,scans)=>({root:{id:"root-"+id,registration_id:"hkcu/64/"+id,app_name:id,root_display:path,approved_unix:1700000000,shared},scans,last_unix:scans?1700000010:null,actual_root:scans?"E:\\actual":null,files:scans?2:0,bytes:scans?12345:0,baseline:scans?{created:1,changed:0,missing:0}:zero,previous:zero,examples:[]});
+      window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        window.__detailCalls.push({cmd,args});
+        if(cmd==="inventory")return{apps:[app("Fixture A","a"),app("Fixture B","b")],warnings:[]};
+        if(cmd==="managed_app_resources"&&args.registrationId==="hkcu/64/a")return [row("a","D:\\root-A",true,1),row("b","D:\\wrong-B",false,0)];
+        if(cmd==="managed_app_resources"&&args.registrationId==="hkcu/64/b")return [row("b","D:\\root-B",false,0)];
+        throw Error("unexpected "+cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("button.row").filter({hasText:"Fixture A"}).click();
+    assert.deepEqual((await p.evaluate(()=>window.__detailCalls)).map(x=>x.cmd),["inventory"]);
+    await p.getByRole("button",{name:"读取关联资源",exact:true}).click();
+    await p.getByText("D:\\root-A",{exact:true}).waitFor();
+    await p.getByText(/共享目录线索/).waitFor();
+    await p.getByText(/E:\\actual/).waitFor();
+    await p.getByText(/2 个文件/).waitFor();
+    assert.equal(await p.getByText("D:\\wrong-B",{exact:true}).count(),0);
+    await p.locator(".back").click();
+    await p.locator("button.row").filter({hasText:"Fixture B"}).click();
+    assert.equal(await p.getByText("D:\\root-A",{exact:true}).count(),0);
+    await p.getByRole("button",{name:"读取关联资源",exact:true}).click();
+    await p.getByText("D:\\root-B",{exact:true}).waitFor();
+    await p.getByText(/尚未观察，文件数及占用未知/).waitFor();
+    assert.deepEqual((await p.evaluate(()=>window.__detailCalls)).filter(x=>x.cmd!=="inventory"),[
+      {cmd:"managed_app_resources",args:{registrationId:"hkcu/64/a"}},
+      {cmd:"managed_app_resources",args:{registrationId:"hkcu/64/b"}}
+    ]);
+  }finally{await p.close();}
+});

@@ -31,6 +31,18 @@ pub async fn managed_list(app:AppHandle)->Result<Vec<ObservationSummary>,String>
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
+pub async fn managed_app_resources(app:AppHandle,registration_id:String)->Result<Vec<ObservationSummary>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let registration_id=super::canonical_registration_id(&registration_id)?;
+        let report=windows::scan();
+        report.app_by_registration_id(&registration_id).map_err(|e|e.to_string())?;
+        match open_store(&app,false)?{
+            Some(store)=>store.managed_root_summaries_for(&registration_id).map_err(|e|e.to_string()),
+            None=>Ok(Vec::new()),
+        }
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
 pub async fn managed_attach(app:AppHandle,registration_id:String)->Result<Option<BoundRoot>,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let registration_id=super::canonical_registration_id(&registration_id)?;

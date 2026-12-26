@@ -39,6 +39,20 @@ fn managed_root_observation_is_durable_and_keeps_unknown_shared_data(){
     let s=Store::open_path(&db).unwrap();let rows=s.managed_root_summaries().unwrap();
     let row=rows.iter().find(|r|r.root.id=="a-root").unwrap();
     assert_eq!(row.scans,3);assert_eq!(row.last_unix,Some(15));assert!(row.root.shared);
+    let a_rows=s.managed_root_summaries_for(&a).unwrap();
+    assert_eq!(a_rows.len(),2);
+    let a_root=a_rows.iter().find(|r|r.root.id=="a-root").unwrap();
+    let a_other=a_rows.iter().find(|r|r.root.id=="a-other").unwrap();
+    assert_eq!(a_root.scans,3);assert_eq!(a_root.last_unix,Some(15));assert!(a_root.root.shared);
+    assert!(a_root.examples.is_empty());
+    assert_eq!(a_other.scans,0);assert_eq!(a_other.last_unix,None);assert!(!a_other.root.shared);
+    assert!(a_other.examples.is_empty());
+    let b_rows=s.managed_root_summaries_for(&b).unwrap();
+    assert_eq!(b_rows.len(),1);
+    assert_eq!(b_rows[0].root.id,"b-root");assert_eq!(b_rows[0].scans,0);
+    assert_eq!(b_rows[0].last_unix,None);assert!(b_rows[0].root.shared);assert!(b_rows[0].examples.is_empty());
+    assert!(s.managed_root_summaries_for("unknown").unwrap().is_empty());
+    assert_eq!(s.managed_root_summaries_for(&a).unwrap().iter().filter(|r|r.root.id=="a-root").next().unwrap().scans,3);
     assert_eq!(fs::read(root.join("existing")).unwrap(),b"changed data");
 }
 #[test]

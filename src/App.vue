@@ -33,6 +33,8 @@ import {
   type Report,
   type App,
   type BoundRoot,
+  managedAppResources,
+  type ManagedObservation,
   type SnapshotRow,
 } from "./model";
 import ObservationPanel from "./ObservationPanel.vue";
@@ -104,8 +106,19 @@ function localDate(at: number) {
 const runtimeProbe=ref<ApplicationProcessProbe|null>(null),runtimeBusy=ref(false),runtimeError=ref("");
 const serviceClues=ref<ServiceClueReport|null>(null),serviceBusy=ref(false),serviceError=ref("");
 const taskClues=ref<TaskClueReport|null>(null),taskBusy=ref(false),taskError=ref("");
+const appResourceSummaries=ref<ManagedObservation[]|null>(null),appResourcesBusy=ref(false),appResourcesError=ref("");
 let runtimeEpoch=0;
-watch(current,()=>{runtimeEpoch++;runtimeProbe.value=null;runtimeBusy.value=false;runtimeError.value="";serviceClues.value=null;serviceBusy.value=false;serviceError.value="";taskClues.value=null;taskBusy.value=false;taskError.value="";});
+watch(current,()=>{runtimeEpoch++;runtimeProbe.value=null;runtimeBusy.value=false;runtimeError.value="";serviceClues.value=null;serviceBusy.value=false;serviceError.value="";taskClues.value=null;taskBusy.value=false;taskError.value="";appResourceSummaries.value=null;appResourcesBusy.value=false;appResourcesError.value="";});
+async function checkAppResources(){
+  const a=current.value,epoch=runtimeEpoch;
+  if(!a?.registration_id||demo||appResourcesBusy.value)return;
+  appResourceSummaries.value=null;appResourcesBusy.value=true;appResourcesError.value="";
+  try{
+    const r=await managedAppResources(a.registration_id);
+    if(epoch===runtimeEpoch&&current.value===a)appResourceSummaries.value=r.filter(row=>row.root.registration_id===a.registration_id);
+  }catch(e){if(epoch===runtimeEpoch)appResourcesError.value=String(e);}
+  finally{if(epoch===runtimeEpoch)appResourcesBusy.value=false;}
+}
 async function checkRuntime(){
   const a=current.value,epoch=runtimeEpoch;
   if(!a?.registration_id||demo||runtimeBusy.value)return;
@@ -527,6 +540,24 @@ function hue(s: string) {
               <p v-for="r in taskClues.matches" :key="r.name">{{r.name}} · 保护<br/>{{r.image}}</p>
             </template>
           </div>
+        </section>
+        <section v-if="tab === '资源清单' && !demo">
+          <header><h2>已确认关联目录</h2><button :disabled="!current.registration_id||appResourcesBusy" @click="checkAppResources">{{appResourceSummaries===null?"读取关联资源":"刷新关联资源"}}</button></header>
+          <p>读取本地已有的手动确认关联与最近观察记录，不扫描实际目录，也不把观察大小计入登记估算或当前磁盘占用。所有关联默认保护。</p>
+          <p v-if="appResourcesBusy">正在读取关联记录…</p><p v-if="appResourcesError" class="warning">{{appResourcesError}}</p>
+          <template v-if="appResourceSummaries!==null">
+            <p v-if="!appResourceSummaries.length">无此应用的已确认关联目录。尚未排除其他相关数据。</p>
+            <div v-for="row in appResourceSummaries" :key="row.root.id">
+              <p><b>{{row.root.root_display}}</b> · <mark>{{row.root.shared?"共享目录线索 · 保护":"关联已确认 · 归属未知 · 保护"}}</mark></p>
+              <p v-if="row.actual_root">最近核验实际目标：{{row.actual_root}}（历史记录）</p>
+              <p v-if="!row.scans||row.last_unix===null">尚未观察，文件数及占用未知。</p>
+              <template v-else>
+                <p>最近观察：{{localDate(row.last_unix)}} · {{row.files}} 个文件 · {{row.bytes.toLocaleString()}} 字节（非实时）</p>
+                <p>相对观察基线：新增 {{row.baseline.created}} · 变化 {{row.baseline.changed}} · 缺失 {{row.baseline.missing}}</p>
+              </template>
+            </div>
+          </template>
+          <button @click="openManaged(current)">前往资源追踪</button>
         </section>
         <header>
           <b>{{ tab }}　{{ visible.length }}</b

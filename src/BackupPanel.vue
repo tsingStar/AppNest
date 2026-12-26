@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { demo,chooseBackupSource,chooseBackupVault,chooseBackupCapture,chooseRestoreDestination,
-  createContentBackup,verifyContentBackup,restoreContentBackup,type ContentBackupSummary } from "./model";
+  createContentBackup,verifyContentBackup,restoreContentBackup,chooseOriginalTarget,previewOriginalRestore,type OriginalRestorePreview,type ContentBackupSummary } from "./model";
 const source=ref<string|null>(null), vault=ref<string|null>(null), capture=ref<string|null>(null), destination=ref<string|null>(null);
+const original=ref<string|null>(null),preview=ref<OriginalRestorePreview|null>(null);
+const dispositions={MissingCandidate:"缺失候选",Conflict:"冲突（保护）",ExtraProtected:"额外文件（保护）"};
 const verified=ref<ContentBackupSummary|null>(null), restored=ref<string|null>(null), busy=ref(false), error=ref("");
 async function run(task:()=>Promise<void>){
   if(busy.value||demo)return;
@@ -11,11 +13,13 @@ async function run(task:()=>Promise<void>){
 }
 async function pickSource(){await run(async()=>{const value=await chooseBackupSource();if(value!==null)source.value=value;});}
 async function pickVault(){await run(async()=>{const value=await chooseBackupVault();if(value!==null)vault.value=value;});}
-async function pickCapture(){await run(async()=>{const value=await chooseBackupCapture();if(value!==null){capture.value=value;verified.value=null;restored.value=null;}});}
+async function pickCapture(){await run(async()=>{const value=await chooseBackupCapture();if(value!==null){capture.value=value;verified.value=null;restored.value=null;preview.value=null;}});}
 async function pickDestination(){await run(async()=>{const value=await chooseRestoreDestination();if(value!==null){destination.value=value;restored.value=null;}});}
-async function createBackup(){await run(async()=>{const value=await createContentBackup();verified.value=value;capture.value=value[1];restored.value=null;});}
-async function verify(){await run(async()=>{verified.value=null;restored.value=null;verified.value=await verifyContentBackup();});}
+async function createBackup(){await run(async()=>{const value=await createContentBackup();verified.value=value;capture.value=value[1];restored.value=null;preview.value=null;});}
+async function verify(){await run(async()=>{verified.value=null;restored.value=null;preview.value=null;verified.value=await verifyContentBackup();});}
 async function restore(){await run(async()=>{restored.value=null;restored.value=await restoreContentBackup();});}
+async function pickOriginal(){await run(async()=>{const value=await chooseOriginalTarget();if(value!==null){original.value=value;preview.value=null;}});}
+async function previewOriginal(){await run(async()=>{preview.value=null;preview.value=await previewOriginalRestore();});}
 </script>
 <template>
   <header><h1>快照与还原 · 文件内容</h1></header>
@@ -54,6 +58,20 @@ async function restore(){await run(async()=>{restored.value=null;restored.value=
     </header>
     <p>只创建独立的新目录，不修改原位置或覆盖文件。还原前原生确认，失败可能留下未完成新目录。</p>
     <p v-if="restored">还原成功：{{ restored }}</p>
+  </section>
+  <section>
+    <h2>原位置还原预览（只读）</h2>
+    <p>现有目标目录：{{ original || "尚未显式选择" }}</p>
+    <header>
+      <button :disabled="demo||busy" @click="pickOriginal">选择原位置目标</button>
+      <button :disabled="demo||busy||!verified||!original" @click="previewOriginal">生成原位置预览</button>
+    </header>
+    <p>通过原生确认后只读校验和比较内容。缺失是候选，不表示可直接写入；冲突及额外文件默认保护。此处不会覆盖、删除或还原文件。</p>
+    <div v-if="preview">
+      <p>一致 {{ preview[1] }} · 缺失候选 {{ preview[2] }} · 冲突 {{ preview[3] }} · 受保护额外 {{ preview[4] }}</p>
+      <p>变化示例（最多100项，不是完整操作清单）：</p>
+      <ul><li v-for="([path,kind],index) in preview[5]" :key="index">{{ path }} — {{ dispositions[kind] }}</li></ul>
+    </div>
   </section>
   <p v-if="busy">文件操作进行中，请稍候。</p>
   <p v-if="error" role="alert" class="warning">{{ error }}</p>

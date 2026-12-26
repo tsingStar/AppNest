@@ -5,6 +5,8 @@ use appnest_core::{
     backup_manifest::{validate_capture_id, BackupManifest, MAX_BACKUP_ENTRIES, MAX_BACKUP_BYTES},
     backup_restore::restore_to_new,
     backup_verify::verify_backup,
+    restore_plan::RestoreDisposition,
+    restore_preview::preview_original_location,
 };
 use std::{path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
 use tauri::{AppHandle,Manager};
@@ -14,9 +16,9 @@ use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
 pub struct BackupUiState(Mutex<Selection>);
 #[derive(Default)]
 struct Selection{
-    source:Option<PathBuf>,vault:Option<PathBuf>,capture:Option<PathBuf>,destination:Option<PathBuf>,
+    source:Option<PathBuf>,vault:Option<PathBuf>,capture:Option<PathBuf>,destination:Option<PathBuf>,original:Option<PathBuf>,
 }
-enum Slot{Source,Vault,Capture,Destination}
+enum Slot{Source,Vault,Capture,Destination,Original}
 type Summary=(String,String,usize,u64);
 static NEXT_ID:AtomicU64=AtomicU64::new(0);
 
@@ -38,12 +40,12 @@ async fn choose(app:AppHandle,slot:Slot)->Result<Option<String>,String>{
     tauri::async_runtime::spawn_blocking(move || {
         let state=app.state::<BackupUiState>();
         let mut selection=state.0.lock().map_err(|_|"backup state unavailable")?;
-        let title=match slot{Slot::Source=>"选择要备份的源目录",Slot::Vault=>"选择备份库目录（优先非系统盘）",Slot::Capture=>"选择已有备份ID目录",Slot::Destination=>"选择还原的新目录所在位置"};
+        let title=match slot{Slot::Source=>"选择要备份的源目录",Slot::Vault=>"选择备份库目录（优先非系统盘）",Slot::Capture=>"选择已有备份ID目录",Slot::Destination=>"选择还原的新目录所在位置",Slot::Original=>"选择要预览的现有原位置目录"};
         let Some(picked)=app.dialog().file().set_title(title).blocking_pick_folder() else {return Ok(None);};
         let path=picked.into_path().map_err(|e|e.to_string())?;
         if matches!(slot,Slot::Capture){capture_parts(&path)?;}
         let display=path.display().to_string();
-        match slot{Slot::Source=>selection.source=Some(path),Slot::Vault=>selection.vault=Some(path),Slot::Capture=>selection.capture=Some(path),Slot::Destination=>selection.destination=Some(path)}
+        match slot{Slot::Source=>selection.source=Some(path),Slot::Vault=>selection.vault=Some(path),Slot::Capture=>selection.capture=Some(path),Slot::Destination=>selection.destination=Some(path),Slot::Original=>selection.original=Some(path)}
         Ok(Some(display))
     }).await.map_err(|e|e.to_string())?
 }
@@ -107,5 +109,44 @@ pub async fn backup_restore(app:AppHandle)->Result<String,String>{
         restore_to_new(vault,id,destination,&restore_id,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
             .map(|p|p.display().to_string())
             .map_err(|e|format!("还原失败：{e}；若已创建目录，将其视为未完成：{}",target.display()))
+    }).await.map_err(|e|e.to_string())?
+}
+
+type PreviewSummary=(String,usize,usize,usize,usize,Vec<(String,String)>);
+
+#[tauri::command]
+pub async fn backup_choose_original_target(app:AppHandle)->Result<Option<String>,String>{
+    choose(app,Slot::Original).await
+}
+
+/// Preview only. A new explicit target is chosen; recorded source paths are not
+/// used to access files. No overwrite, add or delete is performed by this command.
+#[tauri::command]
+pub async fn backup_preview_original(app:AppHandle)->Result<PreviewSummary,String>{
+    tauri::async_runtime::spawn_blocking(move ||{
+        let state=app.state::<BackupUiState>();
+        let selection=state.0.lock().map_err(|_|"backup state unavailable")?;
+        let capture=selection.capture.as_deref().ok_or("选择已有备份")?;
+        let target=selection.original.as_deref().ok_or("选择现有目标目录")?;
+        let (vault,id)=capture_parts(capture)?;
+        let confirmed=app.dialog().message(format!(
+            "将只读验证备份及目标目录的普通文件内容SHA256，最多20,000个条目、4GiB。只生成差分预览，不修改、覆盖或删除任何文件，不证明资源归属。\n\n备份：{}\n显式选择的目标：{}\n\n确认生成预览？",
+            capture.display(),target.display()))
+            .title("AppNest 原位置还原预览").buttons(MessageDialogButtons::OkCancel).blocking_show();
+        if !confirmed{return Err("用户取消预览".into());}
+        let (observation,at)=identifier("preview")?;
+        let changes=preview_original_location(vault,id,target,&observation,at,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
+        let (mut same,mut missing,mut conflict,mut extra)=(0,0,0,0);
+        let mut examples=Vec::new();
+        for change in changes{
+            let label=match change.disposition{
+                RestoreDisposition::Unchanged=>{same+=1;continue;},
+                RestoreDisposition::MissingCandidate=>{missing+=1;"MissingCandidate"},
+                RestoreDisposition::Conflict=>{conflict+=1;"Conflict"},
+                RestoreDisposition::ExtraProtected=>{extra+=1;"ExtraProtected"},
+            };
+            if examples.len()<100{examples.push((change.relative,label.into()));}
+        }
+        Ok((target.display().to_string(),same,missing,conflict,extra,examples))
     }).await.map_err(|e|e.to_string())?
 }

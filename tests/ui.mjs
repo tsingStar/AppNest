@@ -384,3 +384,47 @@ test("original restore preview never invokes a write command", async()=>{
     assert.ok(calls.every(c=>["backup_choose_capture","backup_verify","backup_choose_original_target","backup_preview_original"].includes(c.cmd)));
   }finally{await p.close();}
 });
+
+test("missing restore requires a current fully shown preview and native confirmation", async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:800}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__missingCalls=[];
+    let previews=0,applies=0;
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      window.__missingCalls.push({cmd,args});
+      if(cmd==="backup_choose_capture")return "D:\\vault\\cap";
+      if(cmd==="backup_verify")return ["cap","D:\\vault\\cap",3,30];
+      if(cmd==="backup_choose_original_target")return "D:\\current";
+      if(cmd==="backup_preview_original"){
+        if(++previews===1)return ["D:\\current",1,101,1,1,[["missing.txt","MissingCandidate"]]];
+        return ["D:\\current",1,1,1,1,[["missing.txt","MissingCandidate"],["changed.txt","Conflict"],["extra.txt","ExtraProtected"]]];
+      }
+      if(cmd==="backup_restore_missing"){
+        if(++applies===1)throw Error("用户取消恢复，请重新生成预览");
+        return [1,"D:\\current\\appnest-restore-fixture"];
+      }
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"快照与还原",exact:true}).click();
+    const button=name=>p.getByRole("button",{name,exact:true});
+    await button("选择已有备份").click();await button("验证备份").click();
+    await button("选择原位置目标").click();await button("生成原位置预览").click();
+    await p.getByText("一致 1 · 缺失候选 101 · 冲突 1 · 受保护额外 1",{exact:true}).waitFor();
+    assert.ok(await button("只恢复缺失文件").isDisabled());
+    await button("生成原位置预览").click();
+    await p.getByText("一致 1 · 缺失候选 1 · 冲突 1 · 受保护额外 1",{exact:true}).waitFor();
+    await button("只恢复缺失文件").click();
+    await p.getByRole("alert").filter({hasText:"用户取消恢复"}).waitFor();
+    assert.equal(await button("只恢复缺失文件").count(),0);
+    await button("生成原位置预览").click();await button("只恢复缺失文件").click();
+    await p.getByText(/已恢复 1 个缺失文件/).waitFor();
+    const calls=await p.evaluate(()=>window.__missingCalls);
+    assert.equal(calls.filter(c=>c.cmd==="backup_restore_missing").length,2);
+    assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+  }finally{await p.close();}
+});

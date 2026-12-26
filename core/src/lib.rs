@@ -1,3 +1,5 @@
+mod restore_move;
+pub mod restore_missing;
 pub mod restore_preview;
 pub mod restore_plan;
 pub mod current_content;

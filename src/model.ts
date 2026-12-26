@@ -221,6 +221,7 @@ export const restoreContentBackup=()=>backupCommand<string>("backup_restore");
 export type OriginalRestorePreview=[string,number,number,number,number,[string,"MissingCandidate"|"Conflict"|"ExtraProtected"][]];
 export const chooseOriginalTarget=()=>backupCommand<string|null>("backup_choose_original_target");
 export const previewOriginalRestore=()=>backupCommand<OriginalRestorePreview>("backup_preview_original");
+export const restoreMissing=()=>backupCommand<[number,string]>("backup_restore_missing");
 export function size(k?: number | null) {
   if (k == null) return "未知";
   if (k < 1024) return k + " KB";

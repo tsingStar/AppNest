@@ -141,3 +141,7 @@ pub fn offline_self_check()->Result<(),String>{
 #[cfg(all(test,windows))]
 #[test]
 fn offline_diagnostic_works(){offline_self_check().unwrap();}
+pub mod audit_index;
+
+#[cfg(windows)]
+pub mod data_root;

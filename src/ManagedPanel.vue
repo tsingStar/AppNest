@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,ref,watch} from "vue";
-import {demo,managedList,attachManagedRoot,scanManagedRoot,suggestManagedRoots,attachManagedSuggestion,type RootSuggestion,type App,type ManagedObservation} from "./model";
+import {demo,managedList,attachManagedRoot,scanManagedRoot,scanManagedMigratedRoot,suggestManagedRoots,attachManagedSuggestion,type RootSuggestion,type App,type ManagedObservation} from "./model";
 const props=defineProps<{apps:App[],initialRegistrationId?:string|null}>();
 const selected=ref(props.initialRegistrationId||"");
 const eligible=computed(()=>props.apps.filter(a=>!!a.registration_id));
@@ -24,6 +24,11 @@ async function scan(row:ManagedObservation){await run(async()=>{
 });}
 async function suggest(){await run(async()=>{suggestions.value=[];suggested.value=false;suggestions.value=await suggestManagedRoots(selected.value);suggested.value=true;});}
 async function attachHint(index:number){await run(async()=>{const attached=await attachManagedSuggestion(selected.value,index);if(attached){rows.value=await managedList();notice.value="已确认关联建议目录。";}});}
+async function scanMigrated(row:ManagedObservation){await run(async()=>{
+  const current=await scanManagedMigratedRoot(row.root.id);
+  rows.value=rows.value.map(r=>r.root.id===current.root.id?current:r);
+  notice.value="已观察明确核验的迁移目标，原基线路径不变。";
+});}
 onMounted(()=>{if(!demo)void refresh();});
 </script>
 <template>
@@ -53,8 +58,10 @@ onMounted(()=>{if(!demo)void refresh();});
     <header>
       <h2>{{row.root.app_name}}</h2>
       <button :disabled="demo||busy" @click="scan(row)">{{row.scans?"观察运行变化":"建立观察基线"}}</button>
+      <button :disabled="demo||busy" @click="scanMigrated(row)">观察已迁移目录</button>
     </header>
     <p>{{row.root.root_display}}</p>
+    <p v-if="row.actual_root">最近核验的实际目标：{{row.actual_root}}</p>
     <p><mark>{{row.root.shared?"跨应用目录重叠 · 默认保护":"已关联 · 归属未知"}}</mark></p>
     <p v-if="row.scans===0">尚未进行只读观察。</p>
     <div v-else>

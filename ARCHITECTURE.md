@@ -21,3 +21,10 @@
 - 任何变更操作都需另行授权并在隔离环境验证，包括冲突处理、重新核验归属、备份校验和失败回滚。
 
 - 回收站核心仅接受明确逐个选择的普通文件，固定分离同卷根/路径检查、SHA256/单硬链接校验、100项上限，逐文件无覆盖移动并记 pending/applied；完整 payload 兼容标准备份验证/恢复。失败保留部分移动文件及审计，未选文件不动，不永久删除、不自动判断归属、不立即释放同卷空间。
+
+## 0.1 内测后期关联、审计与打包
+- managed_resources / managed_store / managed_path / managed_candidates：固定物理数据根关联应用稳定登记ID，元数据基线/最近差分，候选仅检查有限位置，不认定所有权；跨应用重叠受保护。经明确核对已完成迁移审计，可只读观察实际目标并使用原逻辑路径作为基线身份。
+- migration_tree / migration_security / migration_prepare / migration_commit / migration_return / migration_release：分离证据、复制、切换与可选旧件释放；精确 SHA/目录/普通属性/mtime/owner-group-DACL，失败拒绝或保留审计。真实跨卷仍需隔离验收。
+- audit_index：仅按固定已知凭证名检查显式审计目录的存在性和普通文件大小，不使用文件内容中的路径。中央日志展示持久安装观察与父进程审计，不声称实时或全部文件操作。
+- data_root：用户明确通过 APPNEST_DATA_DIR 指定全新专用空目录或已有AppNest标记目录；不自动移动旧数据、拒绝未初始化非空目录。Tauri app 目录覆盖使该专用目录用于数据与缓存。
+- release 可选 --self-check 使用纯数据及内存SQLite；--ui-self-check 使用D盘独立全新profile的隐藏WebView2演示、业务IPC完全未注册。NSIS currentUser，构建工具缓存置项目 target。

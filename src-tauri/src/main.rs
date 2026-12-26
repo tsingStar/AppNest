@@ -10,6 +10,10 @@ mod migration_ui;
 #[cfg(windows)]
 mod managed_ui;
 #[cfg(windows)]
+mod ui_self_check;
+#[cfg(windows)]
+mod audit_ui;
+#[cfg(windows)]
 #[tauri::command]
 async fn inventory() -> Result<appnest_core::inventory::Report, String> {
     tauri::async_runtime::spawn_blocking(appnest_core::windows::scan)
@@ -97,8 +101,29 @@ async fn registration_snapshot_history(
 }
 #[cfg(windows)]
 fn main() {
+    let args:Vec<_>=std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a|a=="--ui-self-check") {
+        let Some(path)=args.get(1) else {std::process::exit(4);};
+        if ui_self_check::run(std::path::PathBuf::from(path)).is_err(){std::process::exit(4);}
+        return;
+    }
     if std::env::args_os().skip(1).any(|arg|arg=="--self-check"){
         std::process::exit(if appnest_core::offline_self_check().is_ok(){0}else{1});
+    }
+    let mut context=tauri::generate_context!();
+    if let Some(path)=std::env::var_os("APPNEST_DATA_DIR"){
+        match appnest_core::data_root::prepare_data_root(&std::path::PathBuf::from(path)){
+            Ok(root)=>context.config_mut().app.app_directories_override=Some(tauri::utils::config::AppDirectoriesOverride::Root(root)),
+            Err(e)=>{
+                use std::ffi::c_void;
+                #[link(name="user32")]
+                extern "system"{fn MessageBoxW(parent:*mut c_void,text:*const u16,caption:*const u16,flags:u32)->i32;}
+                let message:Vec<u16>=format!("AppNest 数据目录无法使用：{e}\n请选择全新空目录或删除 APPNEST_DATA_DIR 环境变量。 ").encode_utf16().chain(Some(0)).collect();
+                let title:Vec<u16>="AppNest 数据目录错误".encode_utf16().chain(Some(0)).collect();
+                unsafe{MessageBoxW(std::ptr::null_mut(),message.as_ptr(),title.as_ptr(),0x10);}
+                std::process::exit(4);
+            }
+        }
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -158,10 +183,14 @@ fn main() {
             managed_ui::managed_list,
             managed_ui::managed_attach,
             managed_ui::managed_scan,
+            managed_ui::managed_scan_migrated,
             managed_ui::managed_suggest,
-            managed_ui::managed_attach_suggestion
+            managed_ui::managed_attach_suggestion,
+            audit_ui::audit_overview,
+            audit_ui::audit_inspect_folder,
+            audit_ui::app_preferences
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("AppNest startup failed");
 }
 #[cfg(not(windows))]

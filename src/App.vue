@@ -33,7 +33,9 @@ import BackupPanel from "./BackupPanel.vue";
 import QuarantinePanel from "./QuarantinePanel.vue";
 import MigrationPanel from "./MigrationPanel.vue";
 import ManagedPanel from "./ManagedPanel.vue";
-const page = ref<"inventory" | "observation" | "backup" | "quarantine" | "migration" | "managed">("inventory"),
+import AuditPanel from "./AuditPanel.vue";
+import PreferencesPanel from "./PreferencesPanel.vue";
+const page = ref<"inventory" | "observation" | "backup" | "quarantine" | "migration" | "managed" | "audit" | "preferences">("inventory"),
   data = ref<Report>({ apps: [], warnings: [] }),
   busy = ref(false),
   failed = ref(false),
@@ -121,6 +123,8 @@ function openBackup(){page.value="backup";current.value=undefined;}
 function openQuarantine(){page.value="quarantine";current.value=undefined;}
 function openMigration(){page.value="migration";current.value=undefined;}
 function openManaged(a?:App){managedRegistrationId.value=a?.registration_id??null;page.value="managed";current.value=undefined;}
+function openAudit(){page.value="audit";current.value=undefined;}
+function openPreferences(){page.value="preferences";current.value=undefined;}
 const list = computed(() => {
   const arr = data.value.apps.filter(
     (a) =>
@@ -182,6 +186,12 @@ function hue(s: string) {
       >
         <component :is="icon" />{{ label }}
       </button>
+      <button v-else-if="label === '操作日志'" :class="{ active: page === 'audit' }" @click="openAudit">
+        <component :is="icon" />{{ label }}
+      </button>
+      <button v-else-if="label === '偏好设置'" :class="{ active: page === 'preferences' }" @click="openPreferences">
+        <component :is="icon" />{{ label }}
+      </button>
       <button v-else-if="label === '资源追踪'" :class="{ active: page === 'managed' }" @click="openManaged()">
         <component :is="icon" />{{ label }}
       </button>
@@ -209,6 +219,8 @@ function hue(s: string) {
     <QuarantinePanel v-else-if="page === 'quarantine'" />
     <MigrationPanel v-else-if="page === 'migration'" />
     <ManagedPanel v-else-if="page === 'managed'" :apps="data.apps" :initial-registration-id="managedRegistrationId" />
+    <AuditPanel v-else-if="page === 'audit'" />
+    <PreferencesPanel v-else-if="page === 'preferences'" />
     <template v-else-if="!current">
       <header>
         <h1>全部应用</h1>

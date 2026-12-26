@@ -4,7 +4,7 @@ use super::{Store,Result};
 use crate::{
     backup_manifest::validate_capture_id,inventory::Report,
     managed_resources::{BoundRoot,ChangeCounts,ObservationSummary,roots_overlap,summarize_changes},
-    managed_path::validate_managed_root,monitor::{scan_directory,diff_observations,Observation},
+    managed_path::validate_managed_root,migration_return::{load_committed_migration,validate_committed},monitor::{scan_directory,diff_observations,Observation},
 };
 use rusqlite::{params,Connection,OptionalExtension};
 use std::path::{Path,PathBuf};
@@ -58,7 +58,7 @@ fn decode_observation(encoded:&str,expected:&Path)->Result<Observation>{
     Ok(o)
 }
 fn empty_summary(root:BoundRoot)->ObservationSummary{
-    ObservationSummary{root,scans:0,last_unix:None,files:0,bytes:0,baseline:ChangeCounts::default(),previous:ChangeCounts::default(),examples:Vec::new()}
+    ObservationSummary{root,scans:0,last_unix:None,actual_root:None,files:0,bytes:0,baseline:ChangeCounts::default(),previous:ChangeCounts::default(),examples:Vec::new()}
 }
 fn read_summary(conn:&Connection,root:BoundRoot)->Result<ObservationSummary>{
     let row:Option<(i64,i64,String)>=conn.query_row(
@@ -115,6 +115,25 @@ impl Store{
         let root=validate_managed_root(approved_path)?;
         if root!=PathBuf::from(&binding.root_display)||at<binding.approved_unix{return Err("managed scan path or time does not match approval".into());}
         let current=scan_directory(&root,max_entries)?;
+        self.persist_managed_observation(id,&root,at,current,None)
+    }
+    /// A migrated directory is scanned only through an explicitly chosen,
+    /// verified AppNest migration audit. Keep the bound original path as
+    /// logical observation identity, never follow arbitrary junctions.
+    pub fn capture_migrated_managed_root(&mut self,id:&str,audit:&Path,at:i64,max_entries:usize)->Result<ObservationSummary>{
+        if max_entries==0||max_entries>MAX_ENTRIES{return Err("invalid managed scan cap".into());}
+        let binding=get_binding(&self.0,id)?;
+        let original=PathBuf::from(&binding.root_display);
+        if at<binding.approved_unix{return Err("managed scan time does not match approval".into());}
+        let committed=load_committed_migration(&original,audit)?;
+        let target=committed.record().target.clone();
+        let current=scan_directory(&target,max_entries)?;
+        validate_committed(&committed)?;
+        let target=target.to_str().ok_or("non-Unicode migration target")?.to_owned();
+        let logical=Observation{root:original.clone(),files:current.files};
+        self.persist_managed_observation(id,&original,at,logical,Some(target))
+    }
+    fn persist_managed_observation(&mut self,id:&str,root:&Path,at:i64,current:Observation,actual_root:Option<String>)->Result<ObservationSummary>{
         let encoded=encode_observation(&current)?;
         let tx=self.0.transaction()?;
         let binding=get_binding(&tx,id)?;
@@ -129,7 +148,7 @@ impl Store{
         let (baseline_counts,examples)=summarize_changes(&baseline,&current)?;
         let (previous_counts,_)=summarize_changes(&latest,&current)?;
         let bytes=current.files.values().try_fold(0u64,|total,f|total.checked_add(f.bytes).ok_or("managed byte count overflow"))?;
-        let summary=ObservationSummary{root:binding,scans:scan_count as u64,last_unix:Some(at),files:current.files.len(),
+        let summary=ObservationSummary{root:binding,scans:scan_count as u64,last_unix:Some(at),actual_root,files:current.files.len(),
             bytes,baseline:baseline_counts,previous:previous_counts,examples};
         let result=serde_json::to_string(&summary)?;
         if result.len()>MAX_SUMMARY_JSON{return Err("managed summary cap exceeded".into());}

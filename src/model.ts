@@ -19,7 +19,8 @@ export type App = {
 };
 export type Report = { apps: App[]; warnings: string[] };
 export type SnapshotRow = [number, number];
-export const demo = !isTauri();
+export const uiSelfCheck = (globalThis as typeof globalThis & {__APPNEST_UI_SELF_CHECK__?:boolean}).__APPNEST_UI_SELF_CHECK__ === true;
+export const demo = uiSelfCheck || !isTauri();
 export async function load(): Promise<Report> {
   if (!demo) return invoke<Report>("inventory");
   const apps: App[] = [
@@ -256,7 +257,7 @@ export const prepareMigrationReturn=()=>backupCommand<MigrationPrepared>("migrat
 export const commitMigrationReturn=()=>backupCommand<[string,string]>("migration_return_commit");
 export type BoundRoot={id:string;registration_id:string;app_name:string;root_display:string;approved_unix:number;shared:boolean};
 export type ManagedChangeCounts={created:number;changed:number;missing:number};
-export type ManagedObservation={root:BoundRoot;scans:number;last_unix:number|null;files:number;bytes:number;baseline:ManagedChangeCounts;previous:ManagedChangeCounts;examples:[string,"Created"|"MetadataChanged"|"Missing"][]};
+export type ManagedObservation={root:BoundRoot;scans:number;last_unix:number|null;actual_root?:string|null;files:number;bytes:number;baseline:ManagedChangeCounts;previous:ManagedChangeCounts;examples:[string,"Created"|"MetadataChanged"|"Missing"][]};
 export async function managedList():Promise<ManagedObservation[]>{return demo?[]:invoke<ManagedObservation[]>("managed_list");}
 export async function attachManagedRoot(registrationId:string):Promise<BoundRoot|null>{if(demo)throw new Error("演示模式不能关联目录");return invoke<BoundRoot|null>("managed_attach",{registrationId});}
 export async function scanManagedRoot(rootId:string):Promise<ManagedObservation>{if(demo)throw new Error("演示模式不能观察文件");return invoke<ManagedObservation>("managed_scan",{rootId});}
@@ -268,3 +269,10 @@ export const commitOldRelease=()=>backupCommand<ReleaseReceipt>("migration_relea
 export type RootSuggestion={path_display:string;reason:string};
 export async function suggestManagedRoots(registrationId:string):Promise<RootSuggestion[]>{if(demo)return [];return invoke<RootSuggestion[]>("managed_suggest",{registrationId});}
 export async function attachManagedSuggestion(registrationId:string,index:number):Promise<BoundRoot|null>{if(demo)throw new Error("演示模式不能关联目录");return invoke<BoundRoot|null>("managed_attach_suggestion",{registrationId,index});}
+export async function scanManagedMigratedRoot(rootId:string):Promise<ManagedObservation>{if(demo)throw new Error("演示模式不能观察文件");return invoke<ManagedObservation>("managed_scan_migrated",{rootId});}
+export type AuditOverview=[InstallObservationSummary[],InstallerLaunchAudit[],InstallerLaunchAudit[]];
+export type AuditFolderHint={root_display:string;receipts:{name:string;bytes:number|null;protected:boolean}[]};
+export type AppPreferences=[string,string,string,boolean];
+export async function readAuditOverview():Promise<AuditOverview>{return demo?[[],[],[]]:invoke<AuditOverview>("audit_overview");}
+export const inspectAuditFolder=()=>backupCommand<AuditFolderHint|null>("audit_inspect_folder");
+export async function readAppPreferences():Promise<AppPreferences>{if(demo)throw new Error("演示模式不查询实际路径");return invoke<AppPreferences>("app_preferences");}

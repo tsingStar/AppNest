@@ -45,6 +45,8 @@ pub struct ObservationSummary {
     pub root: BoundRoot,
     pub scans: u64,
     pub last_unix: Option<i64>,
+    #[serde(default)]
+    pub actual_root: Option<String>,
     pub files: usize,
     pub bytes: u64,
     pub baseline: ChangeCounts,

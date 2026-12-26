@@ -99,3 +99,17 @@ pub async fn managed_attach_suggestion(app:AppHandle,registration_id:String,inde
         store.attach_managed_root(&report,&registration_id,&id,&root,at).map(Some).map_err(|e|e.to_string())
     }).await.map_err(|e|e.to_string())?
 }
+#[tauri::command]
+pub async fn managed_scan_migrated(app:AppHandle,root_id:String)->Result<ObservationSummary,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let mut store=open_store(&app,false)?.ok_or("没有关联目录")?;
+        let binding=store.managed_root(&root_id).map_err(|e|e.to_string())?;
+        let Some(picked)=app.dialog().file().set_title("选择此关联目录已完成的 AppNest 迁移审计目录").blocking_pick_folder()else{return Err("用户取消观察".into());};
+        let audit=picked.into_path().map_err(|e|e.to_string())?;
+        let committed=appnest_core::migration_return::load_committed_migration(&PathBuf::from(&binding.root_display),&audit)?;
+        if !app.dialog().message(format!("只读核对已完成的 AppNest 迁移记录与精确 Junction，观察当前实际目标目录的元数据，并保留原始关联路径的基线。不会跟随任意未知链接、不会改动文件。\n\n应用：{}\n原关联目录：{}\n实际目标：{}\n审计：{}\n\n确认观察？",binding.app_name,binding.root_display,committed.record().target.display(),audit.display()))
+            .title("AppNest 观察已迁移资源").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Err("用户取消观察".into());}
+        let (_,at)=identifier()?;
+        store.capture_migrated_managed_root(&root_id,&audit,at,20_000).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
+}

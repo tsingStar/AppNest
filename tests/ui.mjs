@@ -771,3 +771,70 @@ test("directory recommendations are app-bound hints and never accept renderer pa
     assert.deepEqual(calls.find(c=>c.cmd==="managed_attach_suggestion").args,{registrationId:"hklm/64/a",index:0});
   }finally{await p.close();}
 });
+test("managed migrated observation only passes a root ID and preserves logical root display",async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:830}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__migratedCalls=[];
+    const root={id:"bound",registration_id:"hklm/64/fixture",app_name:"Fixture",root_display:"C:\\fixture",approved_unix:100,shared:false};
+    const zero={created:0,changed:0,missing:0};
+    const row={root,scans:1,last_unix:101,files:1,bytes:1,baseline:zero,previous:zero,examples:[]};
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      window.__migratedCalls.push({cmd,args});
+      if(cmd==="managed_list")return [row];
+      if(cmd==="managed_scan_migrated")return {...row,scans:2,last_unix:102,actual_root:"D:\\vault\\appnest-migration-fixture\\data"};
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"资源追踪",exact:true}).click();
+    await p.getByText("C:\\fixture",{exact:true}).waitFor();
+    await p.getByRole("button",{name:"观察已迁移目录",exact:true}).click();
+    await p.getByText(/最近核验的实际目标：D:/).waitFor();
+    assert.equal(await p.getByText("C:\\fixture",{exact:true}).count(),1);
+    const calls=await p.evaluate(()=>window.__migratedCalls);
+    assert.deepEqual(calls.find(c=>c.cmd==="managed_scan_migrated").args,{rootId:"bound"});
+  }finally{await p.close();}
+});
+test("central audit and settings are readable without executing historical records",async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:830}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__auditCalls=[];
+    const launch={operation_id:"launch-fixture",installer_display:"D:\\fixture\\uninstall.exe",bytes:128,sha256:"a".repeat(64),requested_unix:10,
+      outcome:{Running:{pid:123,started_unix:11}}};
+    const observation={operation_id:"observe-fixture",registration_id:null,root_display:"D:\\fixture",status:"completed",started_unix:1,finished_unix:2,created:1,metadata_changed:0,missing:0,reason:null};
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      window.__auditCalls.push({cmd,args});
+      if(cmd==="audit_overview")return [[observation],[],[launch]];
+      if(cmd==="audit_inspect_folder")return {root_display:"D:\\audit",receipts:[{name:"switch-complete.json",bytes:30,protected:false}]};
+      if(cmd==="app_preferences")return ["0.1.0","D:\\AppNestData","D:\\AppNestData\\appnest.sqlite",true];
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"操作日志",exact:true}).click();
+    await p.getByText(/最后记录：PID 123（不等于实时状态）/).waitFor();
+    await p.getByRole("button",{name:"选择审计目录",exact:true}).click();
+    await p.getByText("switch-complete.json · 30 字节",{exact:true}).waitFor();
+    await p.locator("aside").getByRole("button",{name:"偏好设置",exact:true}).click();
+    await p.getByText("数据/缓存目录：D:\\AppNestData",{exact:true}).waitFor();
+    await p.getByText("已使用明确的专用目录覆盖",{exact:true}).waitFor();
+    const calls=await p.evaluate(()=>window.__auditCalls);
+    assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+    assert.ok(calls.every(c=>["audit_overview","audit_inspect_folder","app_preferences"].includes(c.cmd)));
+  }finally{await p.close();}
+});
+test("demo audit and settings remain read-only and disable native selection",async()=>{
+  const p=await pageFor();
+  try{
+    await p.locator("aside").getByRole("button",{name:"操作日志",exact:true}).click();
+    assert.ok(await p.getByRole("button",{name:"选择审计目录",exact:true}).isDisabled());
+    await p.locator("aside").getByRole("button",{name:"偏好设置",exact:true}).click();
+    assert.ok(await p.getByRole("button",{name:"刷新信息",exact:true}).isDisabled());
+  }finally{await p.close();}
+});

@@ -12,7 +12,12 @@
 - [x] Windows MSVC release 实际链接与 x64 NSIS 安装包构建，离线二进制 --self-check 退出码 0；未执行安装器。
 - [x] 已在 1160×760 以合成演示数据进行浏览器视觉检查，核对应用清单、迁移及资源关联页面。
 - [x] 构建产物校验：appnest.exe 12.69 MiB、x64 PE；AppNest_0.1.0_x64-setup.exe 3.10 MiB，NSIS 安装引导程序为 x86 PE、内含 x64 目标，由 Tauri 标记。两者未签名。
-- 安装包 SHA-256：A32F3C028E37351AEB41358948BCD9ACA79AEE1C52A030BAC6B636DF1447B45E；程序 SHA-256：6DCA8EAF9EA5BD8BB1F96BA1615FA05CCBA4468C766E317FD899D9B23D90F439。
+- 首个内测包（stage9a）SHA-256：A32F3C028E37351AEB41358948BCD9ACA79AEE1C52A030BAC6B636DF1447B45E；程序 SHA-256：6DCA8EAF9EA5BD8BB1F96BA1615FA05CCBA4468C766E317FD899D9B23D90F439。
+
+- [x] 真实 Windows WebView2 隐藏演示烟测：独立 D 盘全新 profile、仅演示页面、无业务 IPC，最终 release 进程退出码 0。
+- [x] 最终功能回归：96 项原生 Rust 核心测试、24 项浏览器模拟 IPC；Windows MSVC 编译、Vite build、NSIS bundle及离线程序自检均通过。
+- [x] 最终内测包：AppNest_0.1.0_x64-setup.exe（3.17 MiB，未签名），程序 appnest.exe（13.61 MiB，x64 PE，未签名）。安装包 SHA-256 DE26CECE1FACA86CCC3058E080E12F2A3E9D99E8C3003FFE0D0356669EDDFCEB；程序 D64E20E08F73DADB3EB9ED3E2E544076830F43C5146FEB3406CD9A5AE2399A11。
+- [x] 生成 VM 合成验收脚本及两个无害 EXE fixture，PowerShell 解析与 D 盘合成执行成功。详见 VM_ACCEPTANCE.md；尚未真实隔离双卷运行。
 
 ## 隔离 VM / 测试机验收（均尚待执行）
 

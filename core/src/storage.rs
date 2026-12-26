@@ -299,6 +299,22 @@ impl Store {
         ).optional()?;
         match id{Some(id)=>self.uninstaller_launch(&id),None=>Ok(None)}
     }
+    /// Bounded read-only audit listings. Recorded running states after restart
+    /// are never assertions about live processes.
+    pub fn recent_installer_launches(&self,limit:usize)->Result<Vec<InstallerLaunchAudit>>{
+        self.recent_launches(limit,false)
+    }
+    pub fn recent_uninstaller_launches(&self,limit:usize)->Result<Vec<InstallerLaunchAudit>>{
+        self.recent_launches(limit,true)
+    }
+    fn recent_launches(&self,limit:usize,uninstaller:bool)->Result<Vec<InstallerLaunchAudit>>{
+        if !(1..=100).contains(&limit){return Err("launch audit limit must be 1 to 100".into());}
+        let sql=if uninstaller{"SELECT operation_id FROM uninstall_launches ORDER BY rowid DESC LIMIT ?1"}
+            else{"SELECT operation_id FROM install_launches ORDER BY rowid DESC LIMIT ?1"};
+        let mut statement=self.0.prepare(sql)?;
+        let ids=statement.query_map([limit as i64],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        ids.into_iter().map(|id|self.read_launch_audit(&id,uninstaller)?.ok_or("launch audit disappeared".into())).collect()
+    }
     pub fn record_uninstaller_started(&mut self,id:&str,pid:u32,started_unix:i64)->Result<InstallerLaunchAudit>{
         self.transition_launch(id,true,|a|a.started(pid,started_unix))
     }

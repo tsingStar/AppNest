@@ -23,4 +23,8 @@ fn standalone_uninstaller_audit_is_durable_and_separate_from_installation(){
     assert!(matches!(s.record_uninstaller_launch_failure("uninstall-failed",15,"fixture error").unwrap().outcome,LaunchOutcome::LaunchFailed{..}));
     assert!(s.uninstaller_launch("missing").unwrap().is_none());
     assert_eq!(s.latest_uninstaller_launch().unwrap().unwrap().operation_id,"uninstall-failed");
+    assert_eq!(s.recent_uninstaller_launches(2).unwrap().len(),2);
+    assert_eq!(s.recent_uninstaller_launches(1).unwrap()[0].operation_id,"uninstall-failed");
+    assert!(s.recent_installer_launches(10).unwrap().is_empty());
+    assert!(s.recent_uninstaller_launches(0).is_err());
 }

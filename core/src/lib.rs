@@ -97,3 +97,10 @@ pub mod uninstaller {
             .filter(|item| item.ownership == Ownership::Exclusive)
     }
 }
+
+#[cfg(windows)]
+mod junction;
+#[cfg(windows)]
+mod junction_move;
+#[cfg(all(test,windows))]
+mod junction_tests;

@@ -160,6 +160,39 @@ export async function observationHistory(): Promise<InstallObservationSummary[]>
   if (demo) return [];
   return invoke<InstallObservationSummary[]>("observation_history");
 }
+export type InstallerCandidate = [string, number, string];
+export type InstallerLaunchAudit = {
+  operation_id: string;
+  installer_display: string;
+  bytes: number;
+  sha256: string;
+  requested_unix: number;
+  outcome:
+    | "Prepared"
+    | { Running: { pid: number; started_unix: number } }
+    | {
+        Exited: {
+          pid: number;
+          started_unix: number;
+          finished_unix: number;
+          exit_code: number | null;
+          succeeded: boolean;
+        };
+      }
+    | { LaunchFailed: { finished_unix: number; reason: string } };
+};
+export async function chooseInstaller(): Promise<InstallerCandidate | null> {
+  if (demo) throw new Error("演示模式无法选择安装包，请使用桌面应用。");
+  return invoke<InstallerCandidate | null>("installer_choose");
+}
+export async function launchSelectedInstaller(): Promise<InstallerLaunchAudit> {
+  if (demo) throw new Error("演示模式无法启动安装包，请使用桌面应用。");
+  return invoke<InstallerLaunchAudit>("installer_launch_selected");
+}
+export async function installerPoll(): Promise<InstallerLaunchAudit | null> {
+  if (demo) return null;
+  return invoke<InstallerLaunchAudit | null>("installer_poll");
+}
 export function size(k?: number | null) {
   if (k == null) return "未知";
   if (k < 1024) return k + " KB";

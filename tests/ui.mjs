@@ -161,6 +161,67 @@ test("manual observation uses native-selection commands with no renderer path", 
 test("browser demo cannot start a real install observation", async () => {
   const p=await pageFor();
   await p.locator("aside").getByRole("button",{name:"托管安装",exact:true}).click();
-  for (const name of ["选择观察目录","开始观察","完成观察","取消观察"]) assert.ok(await p.getByRole("button",{name,exact:true}).isDisabled());
+  for (const name of ["选择观察目录","开始观察","完成观察","取消观察","选择安装器","运行安装器","刷新安装器状态"]) assert.ok(await p.getByRole("button",{name,exact:true}).isDisabled());
+  await p.close();
+});
+test("installer selection, cancelled launch retry, running lock, poll and manual finish", async () => {
+  const p = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(() => {
+    window.isTauri = true;
+    window.__installerCalls = [];
+    const active = { operation_id: "install-1", registration_id: null, root_display: "D:\\fixture", status: "pending", started_unix: 1700000000, finished_unix: null, created: 0, metadata_changed: 0, missing: 0, reason: null };
+    const completed = { ...active, status: "completed", finished_unix: 1700000010, created: 2, metadata_changed: 1, missing: 0 };
+    const candidate = ["D:\\Apps\\setup.exe", 2048, "a".repeat(64)];
+    const baseAudit = { operation_id: "install-1", installer_display: candidate[0], bytes: candidate[1], sha256: candidate[2], requested_unix: 1700000001 };
+    const running = { ...baseAudit, outcome: { Running: { pid: 4321, started_unix: 1700000002 } } };
+    const exited = { ...baseAudit, outcome: { Exited: { pid: 4321, started_unix: 1700000002, finished_unix: 1700000009, exit_code: 0, succeeded: true } } };
+    let activeNow = null, finished = false, launches = 0, picks = 0;
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd.startsWith("installer_") || cmd.startsWith("observation_")) window.__installerCalls.push({ cmd, args });
+      if (cmd === "inventory") return { apps: [], warnings: [] };
+      if (cmd === "observation_active") return activeNow;
+      if (cmd === "observation_history") return finished ? [completed] : [];
+      if (cmd === "observation_choose_root") return active.root_display;
+      if (cmd === "observation_begin") { activeNow = active; return active; }
+      if (cmd === "observation_finish") { activeNow = null; finished = true; return completed; }
+      if (cmd === "installer_choose") return ++picks === 1 ? null : candidate;
+      if (cmd === "installer_launch_selected") { launches++; if (launches === 1) throw Error("用户取消启动"); return running; }
+      if (cmd === "installer_poll") return exited;
+      throw Error(`unknown ${cmd}`);
+    }};
+  });
+  await p.goto(server.resolvedUrls.local[0], { waitUntil: "domcontentloaded", timeout: 60000 });
+  await p.locator("aside").getByRole("button", { name: "托管安装", exact: true }).click();
+  await p.getByRole("button", { name: "选择观察目录", exact: true }).click();
+  await p.getByText("观察目录：D:\\fixture", { exact: true }).waitFor();
+  await p.getByRole("button", { name: "开始观察", exact: true }).click();
+  await p.getByText("观察中 · install-1", { exact: true }).waitFor();
+  await p.getByRole("button", { name: "选择安装器", exact: true }).click();
+  assert.ok(await p.getByRole("button", { name: "运行安装器", exact: true }).isDisabled());
+  await p.getByRole("button", { name: "选择安装器", exact: true }).click();
+  await p.getByText("完整路径：D:\\Apps\\setup.exe", { exact: true }).waitFor();
+  await p.getByText("大小：2048 字节", { exact: true }).waitFor();
+  await p.getByText("SHA-256：" + "a".repeat(64), { exact: true }).waitFor();
+  await p.getByRole("button", { name: "运行安装器", exact: true }).click();
+  await p.getByText(/用户取消启动/).waitFor();
+  await p.getByRole("button", { name: "运行安装器", exact: true }).click();
+  await p.getByText("运行中 · PID 4321", { exact: true }).waitFor();
+  await p.getByText("2048 字节 · " + "a".repeat(64), { exact: true }).waitFor();
+  for (const name of ["完成观察", "取消观察", "选择安装器", "运行安装器"]) assert.ok(await p.getByRole("button", { name, exact: true }).isDisabled());
+  assert.ok(await p.getByRole("button", { name: "刷新安装器状态", exact: true }).isEnabled());
+  await p.getByRole("button", { name: "刷新安装器状态", exact: true }).click();
+  await p.getByText("已退出 · PID 4321 · 退出码 0", { exact: true }).waitFor();
+  await p.getByText("警告：即使退出码为 0，也不代表安装已经完成。", { exact: true }).waitFor();
+  await p.getByText("2048 字节 · " + "a".repeat(64), { exact: true }).waitFor();
+  assert.ok(await p.getByRole("button", { name: "完成观察", exact: true }).isEnabled());
+  await p.getByRole("button", { name: "完成观察", exact: true }).click();
+  await p.getByText("观察完成", { exact: true }).waitFor();
+  await p.getByText("新增 2 · 元数据变化 1 · 缺失 0", { exact: true }).waitFor();
+  const calls = await p.evaluate(() => window.__installerCalls);
+  const cmds = calls.map((c) => c.cmd);
+  for (const cmd of ["observation_choose_root", "observation_begin", "installer_choose", "installer_launch_selected", "installer_poll", "observation_finish"]) assert.ok(cmds.includes(cmd));
+  assert.equal(cmds.filter((c) => c === "installer_launch_selected").length, 2);
+  assert.ok(calls.every((c) => Object.keys(c.args ?? {}).length === 0));
   await p.close();
 });

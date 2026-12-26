@@ -260,3 +260,8 @@ export type ManagedObservation={root:BoundRoot;scans:number;last_unix:number|nul
 export async function managedList():Promise<ManagedObservation[]>{return demo?[]:invoke<ManagedObservation[]>("managed_list");}
 export async function attachManagedRoot(registrationId:string):Promise<BoundRoot|null>{if(demo)throw new Error("演示模式不能关联目录");return invoke<BoundRoot|null>("managed_attach",{registrationId});}
 export async function scanManagedRoot(rootId:string):Promise<ManagedObservation>{if(demo)throw new Error("演示模式不能观察文件");return invoke<ManagedObservation>("managed_scan",{rootId});}
+export type ReleasePrepared=[string,string,string,number,number];
+export type ReleaseReceipt=[number,number,string,string];
+export const previewOldRelease=()=>backupCommand<MigrationPreview>("migration_release_preview");
+export const prepareOldRelease=()=>backupCommand<ReleasePrepared>("migration_release_prepare");
+export const commitOldRelease=()=>backupCommand<ReleaseReceipt>("migration_release_commit");

@@ -5,6 +5,7 @@ use appnest_core::{
     migration_tree::{MigrationEvidence,observe_migration_tree},
     migration_prepare::{PreparedMigration,prepare_migration,validate_migration_roots},
     migration_commit::commit_migration,
+    migration_release::{PreparedOldRelease,preview_old_release,prepare_old_release,commit_old_release},
     migration_return::{CommittedMigration,PreparedReturn,return_original_candidate,load_committed_migration,preview_return,prepare_return,commit_return},
 };
 use std::{path::PathBuf,sync::{Mutex,atomic::{AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
@@ -19,6 +20,7 @@ struct Selection{
     preview:Option<MigrationEvidence>,prepared:Option<PreparedMigration>,
     return_audit:Option<PathBuf>,return_parent:Option<PathBuf>,
     return_preview:Option<(CommittedMigration,MigrationEvidence)>,return_prepared:Option<PreparedReturn>,
+    release_preview:Option<(CommittedMigration,MigrationEvidence)>,release_prepared:Option<PreparedOldRelease>,
 }
 enum Slot{Source,Destination,ReturnAudit,ReturnParent}
 type Preview=(String,String,usize,usize,u64,Vec<String>);
@@ -52,8 +54,8 @@ async fn choose(app:AppHandle,slot:Slot)->Result<Option<String>,String>{
         match slot{
             Slot::Source=>{s.source=Some(path);s.preview=None;s.prepared=None;}
             Slot::Destination=>{s.destination=Some(path);s.preview=None;s.prepared=None;}
-            Slot::ReturnAudit=>{s.return_audit=Some(path);s.return_preview=None;s.return_prepared=None;}
-            Slot::ReturnParent=>{s.return_parent=Some(path);s.return_preview=None;s.return_prepared=None;}
+            Slot::ReturnAudit=>{s.return_audit=Some(path);s.return_preview=None;s.return_prepared=None;s.release_preview=None;s.release_prepared=None;}
+            Slot::ReturnParent=>{s.return_parent=Some(path);s.return_preview=None;s.return_prepared=None;s.release_preview=None;s.release_prepared=None;}
         }
         Ok(Some(display))
     }).await.map_err(|e|e.to_string())?
@@ -114,7 +116,7 @@ pub async fn migration_commit(app:AppHandle)->Result<Committed,String>{
 pub async fn migration_return_preview(app:AppHandle)->Result<Preview,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<MigrationUiState>();let mut s=state.0.lock().map_err(|_|"migration state unavailable")?;
-        s.return_preview=None;s.return_prepared=None;
+        s.return_preview=None;s.return_prepared=None;s.release_preview=None;s.release_prepared=None;
         let audit=s.return_audit.as_deref().ok_or("先选择迁移审计目录")?;
         let parent=s.return_parent.as_deref().ok_or("先选择原链接所在的父目录")?;
         // Only fixed child name from the explicitly chosen audit and parent.
@@ -152,5 +154,49 @@ pub async fn migration_return_commit(app:AppHandle)->Result<(String,String),Stri
         let (_,at)=identifier("return")?;
         let restored=commit_return(&prepared,at,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
         Ok((restored.display().to_string(),prepared.audit().display().to_string()))
+    }).await.map_err(|e|e.to_string())?
+}
+type ReleasePrepared=(String,String,String,usize,u64);
+type ReleaseReceipt=(usize,u64,String,String);
+#[tauri::command]
+pub async fn migration_release_preview(app:AppHandle)->Result<Preview,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<MigrationUiState>();let mut s=state.0.lock().map_err(|_|"migration state unavailable")?;
+        s.return_preview=None;s.return_prepared=None;s.release_preview=None;s.release_prepared=None;
+        let audit=s.return_audit.as_deref().ok_or("先选择迁移审计目录")?;
+        let parent=s.return_parent.as_deref().ok_or("先选择原链接所在的父目录")?;
+        let original=return_original_candidate(audit,parent)?;
+        confirm(&app,"AppNest 只读检查旧副本",format!("将核对明确选择的迁移记录、原链接以及旧保留原件。仅检查初始旧副本及其内容；必须存在不同 NTFS 卷的归档目标。不修改或删除文件。\n\n原链接：{}\n迁移审计：{}\n\n确认预览空间释放？",original.display(),audit.display()))?;
+        let committed=load_committed_migration(&original,audit)?;
+        let (id,at)=identifier("oldpreview")?;
+        let evidence=preview_old_release(&committed,&id,at,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
+        let result=preview_summary(committed.record().retained_original.display().to_string(),committed.record().audit.display().to_string(),&evidence)?;
+        s.release_preview=Some((committed,evidence));Ok(result)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn migration_release_prepare(app:AppHandle)->Result<ReleasePrepared,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<MigrationUiState>();let mut s=state.0.lock().map_err(|_|"migration state unavailable")?;
+        s.release_prepared=None;
+        let (committed,evidence)=s.release_preview.take().ok_or("需要新的旧副本预览")?;
+        let (id,at)=identifier("archive")?;
+        let archive=committed.record().audit.join(format!("appnest-migration-archive-{id}")).join("data");
+        let bytes=evidence.manifest.validate(MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
+        confirm(&app,"AppNest 独立归档旧副本",format!("先在另一 NTFS 卷建立 {} 个文件（{} 字节）及全部目录的安全归档，逐项验证内容、普通属性及权限。不是用当前实时目标代替原件。尚不删除任何文件。\n\n旧副本：{}\n新归档：{}\n\n确认准备归档？",evidence.manifest.entries.len(),bytes,committed.record().retained_original.display(),archive.display()))?;
+        let prepared=prepare_old_release(committed,&id,at,&evidence,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
+        let result=(prepared.old_root().display().to_string(),prepared.archive().display().to_string(),prepared.audit().display().to_string(),prepared.file_count(),prepared.bytes());
+        s.release_prepared=Some(prepared);Ok(result)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn migration_release_commit(app:AppHandle)->Result<ReleaseReceipt,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<MigrationUiState>();let mut s=state.0.lock().map_err(|_|"migration state unavailable")?;
+        let prepared=s.release_prepared.take().ok_or("需要已完整校验的独立旧副本归档")?;
+        confirm(&app,"AppNest 确认释放已归档旧副本",format!("这一步将从原卷保留旧副本删除 {} 个已独立归档并再次核验的普通文件（{} 逻辑字节）和已验证的空子目录。原卷文件删除后无法从原位置直接恢复，但另一卷完整归档保留。不会删除实时目标、原链接、旧副本根、未知或变化的文件。失败可能保留部分已释放及审计。\n\n仅处理旧副本：{}\n保留完整归档：{}\n审计：{}\n\n确认释放旧副本空间？",prepared.file_count(),prepared.bytes(),prepared.old_root().display(),prepared.archive().display(),prepared.audit().display()))?;
+        let (_,at)=identifier("release")?;
+        let (count,bytes,archive)=commit_old_release(&prepared,at,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
+        Ok((count,bytes,archive.display().to_string(),prepared.audit().display().to_string()))
     }).await.map_err(|e|e.to_string())?
 }

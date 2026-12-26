@@ -2,18 +2,20 @@
 import {ref} from "vue";
 import {demo,chooseMigrationSource,chooseMigrationDestination,previewMigration,prepareMigration,commitMigration,
   chooseMigrationReturnAudit,chooseMigrationReturnParent,previewMigrationReturn,prepareMigrationReturn,commitMigrationReturn,
-  type MigrationPreview,type MigrationPrepared,type MigrationCommitted} from "./model";
+  previewOldRelease,prepareOldRelease,commitOldRelease,type ReleasePrepared,type ReleaseReceipt,type MigrationPreview,type MigrationPrepared,type MigrationCommitted} from "./model";
 const source=ref<string|null>(null),destination=ref<string|null>(null);
 const returnAudit=ref<string|null>(null),returnParent=ref<string|null>(null);
 const preview=ref<MigrationPreview|null>(null),prepared=ref<MigrationPrepared|null>(null),receipt=ref<MigrationCommitted|null>(null);
 const backPreview=ref<MigrationPreview|null>(null),backPrepared=ref<MigrationPrepared|null>(null),backReceipt=ref<[string,string]|null>(null);
+const releasePreview=ref<MigrationPreview|null>(null),releasePrepared=ref<ReleasePrepared|null>(null),releaseReceipt=ref<ReleaseReceipt|null>(null);
 const busy=ref(false),error=ref("");
 async function run(task:()=>Promise<void>){
   if(demo||busy.value)return;busy.value=true;error.value="";
   try{await task();}catch(e){error.value=String(e);}finally{busy.value=false;}
 }
 function resetMigration(){preview.value=null;prepared.value=null;receipt.value=null;}
-function resetReturn(){backPreview.value=null;backPrepared.value=null;backReceipt.value=null;}
+function resetRelease(){releasePreview.value=null;releasePrepared.value=null;releaseReceipt.value=null;}
+function resetReturn(){backPreview.value=null;backPrepared.value=null;backReceipt.value=null;resetRelease();}
 async function pickSource(){await run(async()=>{const v=await chooseMigrationSource();if(v!==null){source.value=v;resetMigration();}});}
 async function pickDestination(){await run(async()=>{const v=await chooseMigrationDestination();if(v!==null){destination.value=v;resetMigration();}});}
 async function inspect(){await run(async()=>{resetMigration();preview.value=await previewMigration();});}
@@ -24,6 +26,9 @@ async function pickReturnParent(){await run(async()=>{const v=await chooseMigrat
 async function inspectReturn(){await run(async()=>{resetReturn();backPreview.value=await previewMigrationReturn();});}
 async function prepareReturn(){await run(async()=>{backPreview.value=null;backPrepared.value=null;backPrepared.value=await prepareMigrationReturn();});}
 async function commitReturn(){await run(async()=>{backPrepared.value=null;backReceipt.value=await commitMigrationReturn();});}
+async function inspectRelease(){await run(async()=>{resetReturn();releasePreview.value=await previewOldRelease();});}
+async function archiveRelease(){await run(async()=>{releasePreview.value=null;releasePrepared.value=null;releasePrepared.value=await prepareOldRelease();});}
+async function applyRelease(){await run(async()=>{releasePrepared.value=null;releaseReceipt.value=await commitOldRelease();});}
 </script>
 <template>
   <header><h1>数据迁移 · NTFS Junction</h1></header>
@@ -59,7 +64,7 @@ async function commitReturn(){await run(async()=>{backPrepared.value=null;backRe
   <section v-if="receipt">
     <h2>迁移完成</h2>
     <p>原路径：{{receipt[0]}}</p><p>实际数据：{{receipt[1]}}</p><p>保留原件：{{receipt[2]}}</p><p>迁移审计：{{receipt[3]}}</p>
-    <p>请先确认应用运行正常。保存迁移审计目录用于之后迁回；保留旧原件以支持安全恢复。</p>
+    <p>请先确认应用运行正常。保存迁移审计目录用于之后迁回；默认保留旧原件。如需释放原盘空间，请先独立归档旧原件并再确认。</p>
   </section>
   <section>
     <h2>迁回 · 保留最新运行数据</h2>
@@ -88,6 +93,30 @@ async function commitReturn(){await run(async()=>{backPrepared.value=null;backRe
   </section>
   <section v-if="backReceipt">
     <h2>迁回完成</h2><p>物理目录：{{backReceipt[0]}}</p><p>审计：{{backReceipt[1]}}</p>
+  </section>
+  <section>
+    <h2>释放原盘空间 · 可选</h2>
+    <p>先明确选择上方的迁移审计和原链接物理父目录。仅对完整迁移后保留的初始旧副本处理，必须归档到不同 NTFS 卷，实时数据、原链接及未知文件不动。</p>
+    <button :disabled="demo||busy||!returnAudit||!returnParent" @click="inspectRelease">预览旧副本空间释放</button>
+  </section>
+  <section v-if="releasePreview">
+    <h2>旧副本只读预览</h2>
+    <p>旧副本：{{releasePreview[0]}}</p><p>归档库：{{releasePreview[1]}}</p>
+    <p>{{releasePreview[2]}} 个文件 · {{releasePreview[3]}} 个目录 · {{releasePreview[4]}} 逻辑字节</p>
+    <button :disabled="demo||busy" @click="archiveRelease">准备独立校验归档</button>
+    <p>归档验证成功之前不删除任何旧件。不会用已产生新数据的实时目标代替初始旧副本。</p>
+  </section>
+  <section v-if="releasePrepared">
+    <h2>旧副本释放待确认</h2>
+    <p>只释放：{{releasePrepared[0]}}</p><p>保留归档：{{releasePrepared[1]}}</p><p>审计：{{releasePrepared[2]}}</p>
+    <p>{{releasePrepared[3]}} 个文件 · {{releasePrepared[4]}} 逻辑字节</p>
+    <p class="warning">此操作会删除原卷的已验证旧文件。另一卷完整归档保留，原链接、实时目标和旧副本根仍保留。失败记录部分操作，不移除未知或变化的文件。</p>
+    <button :disabled="demo||busy" @click="applyRelease">确认释放已归档旧副本</button>
+  </section>
+  <section v-if="releaseReceipt">
+    <h2>旧副本释放完成</h2><p>已释放 {{releaseReceipt[0]}} 个文件 · {{releaseReceipt[1]}} 逻辑字节</p>
+    <p>归档：{{releaseReceipt[2]}}</p><p>审计：{{releaseReceipt[3]}}</p>
+    <p>逻辑字节并非实际卷可用空间的精确增量。仍可从实时目标迁回最新数据。</p>
   </section>
   <p v-if="busy">目录操作中，请稍候。</p>
   <p v-if="error" role="alert" class="warning">{{error}}</p>

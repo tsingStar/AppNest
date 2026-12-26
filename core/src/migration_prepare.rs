@@ -100,20 +100,24 @@ pub fn validate_migration_roots(source:&Path,destination_parent:&Path)->Result<(
 pub fn prepare_migration(source:&Path,destination_parent:&Path,id:&str,at:i64,preview:&MigrationEvidence,
     max_entries:usize,max_bytes:u64)->Result<PreparedMigration,String>{
     let (source,destination_parent)=validate_migration_roots(source,destination_parent)?;
-    prepare_copy(&source,&destination_parent,id,at,preview,max_entries,max_bytes,false)
+    prepare_copy(&source,&destination_parent,id,at,preview,max_entries,max_bytes,"appnest-migration")
 }
 // Internal caller has verified the exact live Junction and explicit roots;
 // clone only to a newly named child, which may share the original parent.
 pub(crate) fn prepare_return_copy(source:&Path,destination_parent:&Path,id:&str,at:i64,preview:&MigrationEvidence,
     max_entries:usize,max_bytes:u64)->Result<PreparedMigration,String>{
-    prepare_copy(source,destination_parent,id,at,preview,max_entries,max_bytes,true)
+    prepare_copy(source,destination_parent,id,at,preview,max_entries,max_bytes,"appnest-migration-return")
+}
+pub(crate) fn prepare_archive_copy(source:&Path,destination_parent:&Path,id:&str,at:i64,preview:&MigrationEvidence,
+    max_entries:usize,max_bytes:u64)->Result<PreparedMigration,String>{
+    prepare_copy(source,destination_parent,id,at,preview,max_entries,max_bytes,"appnest-migration-archive")
 }
 fn prepare_copy(source:&Path,destination_parent:&Path,id:&str,at:i64,preview:&MigrationEvidence,
-    max_entries:usize,max_bytes:u64,returning:bool)->Result<PreparedMigration,String>{
+    max_entries:usize,max_bytes:u64,prefix:&str)->Result<PreparedMigration,String>{
     validate_capture_id(id)?;
     let source=ntfs_directory(source)?;
     let destination_parent=ntfs_directory(destination_parent)?;
-    let audit_name=if returning{format!("appnest-migration-return-{id}")}else{format!("appnest-migration-{id}")};
+    let audit_name=format!("{prefix}-{id}");
     let audit_path=destination_parent.join(audit_name);
     disjoint_roots(&source,&audit_path)?;
     let fresh=observe_migration_tree(&source,id,at,max_entries,max_bytes)?;

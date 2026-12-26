@@ -73,7 +73,7 @@ pub fn load_committed_migration(original:&Path,audit:&Path)->Result<CommittedMig
     validate_committed(&committed)?;
     Ok(committed)
 }
-fn validate_committed(c:&CommittedMigration)->Result<(),String>{
+pub(crate) fn validate_committed(c:&CommittedMigration)->Result<(),String>{
     let r=&c.receipt;
     if read_receipt(&ntfs_directory(&r.audit)?)?!=*r{return Err("committed migration receipt changed".into());}
     if security_description(&ntfs_directory(&r.retained_original)?)?!=c.link_security{return Err("retained original permissions changed".into());}

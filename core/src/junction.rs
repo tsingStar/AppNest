@@ -41,6 +41,14 @@ pub(crate) fn ntfs_directory(path:&Path)->Result<PathBuf,String>{
     if String::from_utf16(&name[..end]).map_err(|e|e.to_string())?!="NTFS"{return Err("junction requires NTFS local volumes".into());}
     Ok(canonical)
 }
+pub(crate) fn ntfs_volume_serial(path:&Path)->Result<u32,String>{
+    let canonical=ntfs_directory(path)?;let dos=dos_path(&canonical)?;
+    let root:Vec<u16>=dos[..3].encode_utf16().chain(Some(0)).collect();
+    let mut serial=0u32;
+    let ok=unsafe{GetVolumeInformationW(root.as_ptr(),std::ptr::null_mut(),0,&mut serial,std::ptr::null_mut(),std::ptr::null_mut(),std::ptr::null_mut(),0)};
+    if ok==0{return Err(std::io::Error::last_os_error().to_string());}
+    Ok(serial)
+}
 fn checked_paths(link:&Path,target:&Path)->Result<(PathBuf,PathBuf),String>{
     if !link.is_absolute(){return Err("junction path must be absolute".into());}
     let parent=ntfs_directory(link.parent().ok_or("missing junction parent")?)?;

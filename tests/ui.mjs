@@ -637,7 +637,7 @@ test("migration demo cannot select actual roots",async()=>{
   const p=await pageFor();
   try{
     await p.locator("aside").getByRole("button",{name:"数据迁移",exact:true}).click();
-    for(const name of ["选择原数据目录","选择迁移目标库","生成迁移预览","选择迁移审计目录","选择原链接父目录","生成迁回预览"]){
+    for(const name of ["选择原数据目录","选择迁移目标库","生成迁移预览","选择迁移审计目录","选择原链接父目录","生成迁回预览","预览旧副本空间释放"]){
       assert.ok(await p.getByRole("button",{name,exact:true}).isDisabled());
     }
   }finally{await p.close();}
@@ -689,5 +689,48 @@ test("managed resources demo cannot associate files",async()=>{
     await p.locator("aside").getByRole("button",{name:"资源追踪",exact:true}).click();
     assert.ok(await p.getByRole("button",{name:"选择并关联目录",exact:true}).isDisabled());
     assert.ok(await p.getByRole("button",{name:"刷新关联",exact:true}).isDisabled());
+  }finally{await p.close();}
+});
+test("release requires independent archive and explicit native confirmation; cancellation consumes preview",async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:830}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__releaseCalls=[];let commits=0;
+    const old="C:\\fixture\\appnest-migration-original-m",audit="D:\\vault\\appnest-migration-m",archive="D:\\vault\\appnest-migration-m\\appnest-migration-archive-a\\data";
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      window.__releaseCalls.push({cmd,args});
+      if(cmd==="migration_choose_return_audit")return audit;
+      if(cmd==="migration_choose_return_parent")return "C:\\fixture";
+      if(cmd==="migration_release_preview")return [old,audit,2,1,20,["old1","old2"]];
+      if(cmd==="migration_release_prepare")return [old,archive,audit+"\\appnest-migration-archive-a",2,20];
+      if(cmd==="migration_release_commit"){
+        if(++commits===1)throw Error("用户取消释放");
+        return [2,20,archive,audit+"\\appnest-migration-archive-a"];
+      }
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"数据迁移",exact:true}).click();
+    const b=name=>p.getByRole("button",{name,exact:true});
+    assert.ok(await b("预览旧副本空间释放").isDisabled());
+    await b("选择迁移审计目录").click();await b("选择原链接父目录").click();
+    await b("预览旧副本空间释放").click();
+    assert.equal(await b("确认释放已归档旧副本").count(),0);
+    await b("准备独立校验归档").click();
+    await p.getByRole("heading",{name:"旧副本释放待确认",exact:true}).waitFor();
+    await b("确认释放已归档旧副本").click();
+    await p.getByRole("alert").filter({hasText:"用户取消释放"}).waitFor();
+    assert.equal(await b("确认释放已归档旧副本").count(),0);
+    await b("预览旧副本空间释放").click();await b("准备独立校验归档").click();
+    await b("确认释放已归档旧副本").click();
+    await p.getByRole("heading",{name:"旧副本释放完成",exact:true}).waitFor();
+    await p.getByText("已释放 2 个文件 · 20 逻辑字节",{exact:true}).waitFor();
+    const calls=await p.evaluate(()=>window.__releaseCalls);
+    assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+    assert.equal(calls.filter(c=>c.cmd==="migration_release_prepare").length,2);
+    assert.equal(calls.filter(c=>c.cmd==="migration_release_commit").length,2);
   }finally{await p.close();}
 });

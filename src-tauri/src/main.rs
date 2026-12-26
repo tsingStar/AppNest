@@ -148,6 +148,9 @@ fn main() {
             migration_ui::migration_return_preview,
             migration_ui::migration_return_prepare,
             migration_ui::migration_return_commit,
+            migration_ui::migration_release_preview,
+            migration_ui::migration_release_prepare,
+            migration_ui::migration_release_commit,
             managed_ui::managed_list,
             managed_ui::managed_attach,
             managed_ui::managed_scan

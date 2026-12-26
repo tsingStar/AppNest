@@ -118,3 +118,7 @@ pub mod migration_commit;
 pub mod migration_return;
 #[cfg(windows)]
 pub mod managed_resources;
+#[cfg(windows)]
+mod migration_release_io;
+#[cfg(windows)]
+pub mod migration_release;

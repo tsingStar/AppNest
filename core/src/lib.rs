@@ -108,3 +108,7 @@ mod junction_tests;
 mod migration_metadata;
 #[cfg(windows)]
 pub mod migration_tree;
+#[cfg(windows)]
+mod migration_security;
+#[cfg(windows)]
+pub mod migration_prepare;

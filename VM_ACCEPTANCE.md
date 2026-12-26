@@ -1,10 +1,10 @@
-# AppNest 隔离 VM 合成验收（0.1.4）
+# AppNest 隔离 VM 合成验收（0.1.5）
 
 本流程只用于可丢弃 Windows 11 x64 虚拟机或专用隔离测试机。不要在日常宿主机运行下面的登记脚本、真实卸载或迁移测试。需要两个固定本地 NTFS 卷、标准用户、足够磁盘空间；先建立可回滚 VM 快照。
 
 ## 准备测试材料
 
-复制 0.1.4 安装包、New-AppNestAcceptanceFixture.ps1、Register-AppNestAcceptanceFixture.ps1、AppNestFixtureInstaller.exe、AppNestFixtureUninstaller.exe、AppNestAcceptanceFixture.msi、Test-AppNestAcceptanceMsi.ps1 和本清单到可丢弃 VM。Fixture EXE 仅生成合成标记，登记脚本只操作专用合成键并要求 -DisposableVM、核对路径、marker 和夹具 EXE SHA256；该参数不代表能自动识别 VM。MSI 是真实 Windows Installer 测试包，仅安装唯一惰性文本及专用 HKCU 标记，无升级移除、服务、驱动或可执行载荷。宿主仅构建、静态核对，未运行安装/卸载。
+复制 0.1.5 安装包、New-AppNestAcceptanceFixture.ps1、Register-AppNestAcceptanceFixture.ps1、AppNestFixtureInstaller.exe、AppNestFixtureUninstaller.exe、AppNestAcceptanceFixture.msi、Test-AppNestAcceptanceMsi.ps1 和本清单到可丢弃 VM。Fixture EXE 仅生成合成标记，登记脚本只操作专用合成键并要求 -DisposableVM、核对路径、marker 和夹具 EXE SHA256；该参数不代表能自动识别 VM。MSI 是真实 Windows Installer 测试包，仅安装唯一惰性文本及专用 HKCU 标记，无升级移除、服务、驱动或可执行载荷。宿主仅构建、静态核对，未运行安装/卸载。
 
 在隔离 VM 两个卷分别建立专用空父目录，例如 D:\AppNestTest 和 E:\AppNestTest（按实际卷调整），然后执行：
 
@@ -16,10 +16,11 @@
 
 ## 应用级重置与卸载链路
 
-1. 安装 AppNest x64 0.1.4，选择隔离测试卷。验证程序启动、无演示标识、登记读取及窗口分辨率。安装包未签名，签名提示不能视为信任认证。
+1. 安装 AppNest x64 0.1.5，选择隔离测试卷。验证程序启动、无演示标识、登记读取及窗口分辨率。安装包未签名，签名提示不能视为信任认证。
 2. 托管安装：原生选择 Source，开始目录观察并采集安装前登记基线。选择并确认运行 AppNestFixtureInstaller.exe，刷新父进程退出。仅在可丢弃 VM 执行 `.\Register-AppNestAcceptanceFixture.ps1 -Action Register -Source $source -DisposableVM` 创建一次专用合成登记，确认未覆盖原有登记。采集后置登记，完成观察；历史点击“查找新增登记候选”应显示该测试应用；点击“关联原观察目录”，重新原生选择 Source 并确认。核对登记候选一致性与资源追踪绑定；重复关联、取消、候选变化或选错目录应拒绝。runtime-generated.txt 为合成新文件，不代表真正商业软件安装成功。
-3. 在应用详情确认关联 Source 已存在，避免重复关联；另测试共享根不得建立内容基线。如未执行第2步，可手工关联明确的应用资源目录。进入重置操作，选择 Source 和独立非系统卷 DestinationVault 建立真实内容基线，核对历史、摘要，重启 AppNest 后再次查看。观察基线不等同内容备份，初始状态由用户确认。
+3. 在应用详情确认关联 Source 已存在，避免重复关联；亦可从已关联安装观察直接进入内容基线向导，核验只优先选中准确的关联目录，不自动开始备份；另测试共享根不得建立内容基线。如未执行第2步，可手工关联明确的应用资源目录。进入重置操作，选择 Source 和独立非系统卷 DestinationVault 建立真实内容基线，核对历史、摘要，重启 AppNest 后再次查看。观察基线不等同内容备份，初始状态由用户确认。
 3a. 在资源追踪对明确关联的 Source 启动15分钟自动观察，原生确认后仅在合成目录新增一个独立测试文件；等待一轮采样，验证差异，切换页面再返回，手动结束。退出并重新打开 AppNest 时不应自动复活观察。可在独立的第二次合成会话异常退出并超过截止时间60秒后重新打开，确认结案只保留最后证据，不重新读取或删除文件。
+3b. 运行依赖线索：仅在隔离 VM 中手工准备明确指向 Source 内夹具 EXE 的专用合成计划任务（禁用且无触发运行）；检查应用详情中的关联计划任务只展示匹配的任务名和执行路径、默认保护，不展示参数或改变任务状态。使用同前缀但不同目录的另一个专用合成任务作为反例，确认不匹配。应用不要求服务或任务必须存在，无法访问和未知线索不得认定为无关联或可删除。不要在日常宿主机创建/修改任务或服务，回滚 VM 即可清理。
 4. 仅在 Source 合成目录内改写 config.ini，删除明确合成的 nested/payload.bin，再新建独立合成 user-data.txt。选择应用内容基线并验证、生成原位置预览，确认匹配缺失/变更/额外，点击统一恢复并在原生对话框核对完整清单。核验缺失文件恢复、config.ini 回到初始内容、原件/审计保留、user-data.txt 内容不变。可在新一轮合成数据中注入文件锁、特殊属性、路径别名、基线被篡改、目录重建、共享等情况，保留错误及部分审计。
 5. 在同一应用详情点击“卸载”，识别登记中的 AppNestFixtureUninstaller.exe（安装位置内独立普通 EXE、无参数），确认应用和文件指纹，实际启动合成卸载器并刷新退出，应创建 uninstall-complete.txt。此时原登记依然存在，检查原登记及关联残留应拒绝。再仅在隔离 VM 模拟该唯一合成登记完成：
 

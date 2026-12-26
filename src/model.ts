@@ -168,6 +168,7 @@ export type InstallerLaunchAudit = {
   bytes: number;
   sha256: string;
   requested_unix: number;
+  registered_app?: {registration_id:string;app_name:string;version:string;sources:string[]};
   outcome:
     | "Prepared"
     | { Running: { pid: number; started_unix: number } }
@@ -239,6 +240,15 @@ export const chooseQuarantineVault=()=>backupCommand<string|null>("quarantine_ch
 export const chooseQuarantineFiles=()=>backupCommand<QuarantinePreview|null>("quarantine_choose_files");
 export const applyQuarantine=()=>backupCommand<[number,string]>("quarantine_apply");
 export type UninstallerStatus=[InstallerLaunchAudit,boolean];
+export async function chooseRegisteredUninstaller(registrationId:string):Promise<InstallerCandidate>{
+  if(demo)throw new Error("演示模式不能识别卸载器");
+  return invoke<InstallerCandidate>("uninstaller_choose_registered",{registrationId});
+}
+export async function checkUninstallerRegistration(registrationId:string,operationId:string):Promise<boolean>{
+  if(demo)throw new Error("演示模式不能检查登记");
+  return invoke<boolean>("uninstaller_check_registration",{registrationId,operationId});
+}
+export const openWindowsAppsSettings=()=>backupCommand<void>("uninstaller_open_windows_settings");
 export const chooseUninstaller=()=>backupCommand<InstallerCandidate|null>("uninstaller_choose");
 export const launchUninstaller=()=>backupCommand<UninstallerStatus>("uninstaller_launch_selected");
 export const pollUninstaller=()=>backupCommand<UninstallerStatus|null>("uninstaller_poll");

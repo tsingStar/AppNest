@@ -4,7 +4,8 @@ use appnest_core::{
     backup_manifest::{BackupManifest,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES},
     selected_content::observe_selected_files,
     quarantine::{quarantine_selected,validate_quarantine_roots},
-    installer::{InstallerCandidate,InstallerLaunchAudit,InstallerProcess,LaunchOutcome,launch_installer},
+    installer::{InstallerCandidate,InstallerLaunchAudit,InstallerProcess,LaunchOutcome,RegisteredUninstallApp,launch_installer},
+    registered_uninstaller::RegisteredUninstaller,windows,
     storage::Store,
 };
 use std::{path::PathBuf,sync::{Mutex,atomic::{AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
@@ -19,6 +20,7 @@ struct Selection{
     vault:Option<PathBuf>,
     preview:Option<BackupManifest>,
     uninstaller:Option<InstallerCandidate>,
+    registered:Option<RegisteredUninstaller>,
     uninstall_id:Option<String>,
     process:Option<(InstallerProcess,i64)>,
     launch_failure:Option<(i64,String)>,
@@ -118,7 +120,7 @@ pub async fn uninstaller_choose(app:AppHandle)->Result<Option<(String,u64,String
         let state=app.state::<QuarantineUiState>();
         let mut s=state.0.lock().map_err(|_|"uninstall state unavailable")?;
         if s.process.is_some()||s.launch_failure.is_some(){return Err("先刷新正在追踪的卸载器状态".into());}
-        s.uninstaller=None;
+        s.uninstaller=None;s.registered=None;
         let Some(file)=app.dialog().file().set_title("选择您确认的官方卸载器 EXE").add_filter("Windows EXE",&["exe"]).blocking_pick_file()else{return Ok(None);};
         let path=file.into_path().map_err(|e|e.to_string())?;
         let candidate=InstallerCandidate::from_explicit_file(&path)?;
@@ -131,6 +133,52 @@ pub async fn uninstaller_choose(app:AppHandle)->Result<Option<(String,u64,String
 }
 
 #[tauri::command]
+pub async fn uninstaller_choose_registered(app:AppHandle,registration_id:String)->Result<(String,u64,String),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let id=super::canonical_registration_id(&registration_id)?;
+        let state=app.state::<QuarantineUiState>();
+        let mut s=state.0.lock().map_err(|_|"uninstall state unavailable")?;
+        if s.process.is_some()||s.launch_failure.is_some(){return Err("先刷新正在追踪的卸载器状态".into());}
+        s.uninstaller=None;s.registered=None;
+        let r=windows::registered_uninstaller(&id)?;
+        let candidate=&r.candidate;
+        let display=candidate.path().to_str().ok_or("invalid executable path")?.to_owned();
+        if display.chars().count()>256||display.chars().any(char::is_control){return Err("卸载器路径超过审计长度或含控制字符".into());}
+        let result=(display,candidate.bytes(),candidate.sha256_hex());
+        s.uninstaller=Some(candidate.clone());s.registered=Some(r);
+        Ok(result)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn uninstaller_check_registration(app:AppHandle,registration_id:String,operation_id:String)->Result<bool,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let id=super::canonical_registration_id(&registration_id)?;
+        appnest_core::backup_manifest::validate_capture_id(&operation_id)?;
+        let store=open_store(&app,false)?.ok_or("没有启动审计")?;
+        let row=store.uninstaller_launch(&operation_id).map_err(|e|e.to_string())?.ok_or("卸载启动审计不存在")?;
+        if !matches!(row.outcome,LaunchOutcome::Exited{..}){return Err("仅在已观察父进程退出后检查登记".into());}
+        let registered=row.registered_app.ok_or("手动选择的卸载器没有绑定应用登记")?;
+        if registered.registration_id!=id{return Err("卸载审计不属于当前应用".into());}
+        registered.validate()?;
+        windows::registered_uninstall_keys_absent(&registered.sources)
+    }).await.map_err(|e|e.to_string())?
+}
+/// A fixed Windows Settings link, never a registry command or renderer path.
+/// Opening the page does not uninstall anything.
+#[tauri::command]
+pub async fn uninstaller_open_windows_settings()->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(||{
+        use std::ffi::c_void;
+        #[link(name="shell32")]
+        extern "system"{fn ShellExecuteW(hwnd:*mut c_void,operation:*const u16,file:*const u16,parameters:*const u16,directory:*const u16,show:i32)->*mut c_void;}
+        let verb:Vec<u16>="open".encode_utf16().chain(Some(0)).collect();
+        let uri:Vec<u16>="ms-settings:appsfeatures".encode_utf16().chain(Some(0)).collect();
+        let result=unsafe{ShellExecuteW(std::ptr::null_mut(),verb.as_ptr(),uri.as_ptr(),std::ptr::null(),std::ptr::null(),1)} as usize;
+        if result<=32{return Err(format!("无法打开 Windows 已安装应用设置（{result}）"));}
+        Ok(())
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
 pub async fn uninstaller_launch_selected(app:AppHandle)->Result<UninstallStatus,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<QuarantineUiState>();
@@ -139,14 +187,23 @@ pub async fn uninstaller_launch_selected(app:AppHandle)->Result<UninstallStatus,
         let candidate=s.uninstaller.clone().ok_or("先选择卸载器")?;
         let display=candidate.path().to_str().ok_or("invalid executable path")?;
         let hash=candidate.sha256_hex();
-        let message=format!("仅直接启动您明确选择的 EXE，以当前用户权限，不使用 shell、任意参数或自动提权。该程序可修改或清除软件与数据；SHA256 不是发行者认证。请确认是您信任的官方卸载器且已备份必要数据。\n\n路径：{display}\n大小：{} 字节\nSHA256：{hash}\n\n确认启动？",candidate.bytes());
+        let context=if let Some(r)=s.registered.as_ref(){format!("应用：{} {}\n登记：{}\n仅为登记路径候选，不证明发行者身份。\n",r.app_name,r.version,r.registration_id)}else{String::new()};
+        let message=format!("{}仅直接启动您明确选择的 EXE，以当前用户权限，不使用 shell、任意参数或自动提权。该程序可修改或清除软件与数据；SHA256 不是发行者认证。请确认是您信任的官方卸载器且已备份必要数据。\n\n路径：{display}\n大小：{} 字节\nSHA256：{hash}\n\n确认启动？",context,candidate.bytes());
         if !app.dialog().message(message).title("AppNest 启动卸载器").buttons(MessageDialogButtons::OkCancel).blocking_show(){
             return Err("用户取消启动卸载器".into());
         }
         let (id,requested)=identifier("uninstall")?;
         let mut store=open_store(&app,true)?.ok_or("audit database unavailable")?;
-        store.prepare_uninstaller_launch(&id,display,candidate.bytes(),&hash,requested).map_err(|e|e.to_string())?;
-        s.uninstall_id=Some(id.clone());s.uninstaller=None;s.preview=None;
+        if let Some(r)=s.registered.as_ref(){
+            // Re-read exact registrations and fingerprint after the native
+            // confirmation; changed/reused registration or executable fails closed.
+            if windows::registered_uninstaller(&r.registration_id)?!=*r{return Err("登记卸载器或应用身份发生变化，请重新识别".into());}
+            let registered=RegisteredUninstallApp{registration_id:r.registration_id.clone(),app_name:r.app_name.clone(),version:r.version.clone(),sources:r.sources.clone()};
+            store.prepare_registered_uninstaller_launch(&id,display,candidate.bytes(),&hash,requested,registered).map_err(|e|e.to_string())?;
+        }else{
+            store.prepare_uninstaller_launch(&id,display,candidate.bytes(),&hash,requested).map_err(|e|e.to_string())?;
+        }
+        s.uninstall_id=Some(id.clone());s.uninstaller=None;s.registered=None;s.preview=None;
         match launch_installer(&candidate){
             Ok(process)=>{
                 let pid=process.pid();

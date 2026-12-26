@@ -29,7 +29,7 @@ onMounted(()=>{if(!demo)void refresh();});
   <h2>安装器 / 卸载器启动审计</h2>
   <p v-if="!history[1].length&&!history[2].length">暂无记录</p>
   <p v-for="a in history[1]" :key="'install-'+a.operation_id">安装 · {{when(a.requested_unix)}} · {{a.installer_display}}<br/>{{launch(a)}}<br/>{{a.operation_id}}</p>
-  <p v-for="a in history[2]" :key="'uninstall-'+a.operation_id">卸载 · {{when(a.requested_unix)}} · {{a.installer_display}}<br/>{{launch(a)}}<br/>{{a.operation_id}}</p>
+  <p v-for="a in history[2]" :key="'uninstall-'+a.operation_id">卸载 · {{when(a.requested_unix)}} · {{a.installer_display}}<span v-if="a.registered_app"><br/>应用：{{a.registered_app.app_name}} {{a.registered_app.version}}</span><br/>{{launch(a)}}<br/>{{a.operation_id}}</p>
  </section>
  <section>
   <h2>文件操作审计目录</h2>

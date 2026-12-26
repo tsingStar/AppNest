@@ -926,3 +926,47 @@ test("application baseline is app-bound and selects verified paths for existing 
     assert.ok(calls.every(c=>!c.cmd.includes("restore_missing")&&!c.cmd.includes("commit_conflict")));
   }finally{await p.close();}
 });
+
+
+test("registered uninstaller discovery is app-scoped, explicit launch, and post-exit registration check",async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  try{
+    await p.addInitScript(()=>{
+      window.isTauri=true;window.__registeredUninstall=[];
+      const id="hkcu/64/fixture",exe=["D:\\fixture\\uninstall.exe",2048,"a".repeat(64)];
+      const app={registration_id:id,app_name:"Fixture",version:"1",sources:[id]};
+      const base={operation_id:"uninstall-reg",installer_display:exe[0],bytes:exe[1],sha256:exe[2],requested_unix:1700000000,registered_app:app};
+      const running={...base,outcome:{Running:{pid:4321,started_unix:1700000001}}};
+      const exited={...base,outcome:{Exited:{pid:4321,started_unix:1700000001,finished_unix:1700000002,exit_code:0,succeeded:true}}};
+      let launched=false;
+      window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        window.__registeredUninstall.push({cmd,args});
+        if(cmd==="inventory")return {apps:[{name:"Fixture",publisher:"Vendor",version:"1",location:"D:\\fixture",kib:null,sources:["HKCU/64/fixture"],registration_id:id}],warnings:[]};
+        if(cmd==="uninstaller_poll")return launched?[exited,false]:null;
+        if(cmd==="uninstaller_choose_registered")return exe;
+        if(cmd==="uninstaller_launch_selected"){launched=true;return [running,true];}
+        if(cmd==="uninstaller_check_registration")return true;
+        if(cmd==="uninstaller_open_windows_settings")return null;
+        throw Error("unexpected "+cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("button.row").click();
+    await p.getByRole("button",{name:"卸载",exact:true}).click();
+    await p.getByRole("button",{name:"识别登记卸载器",exact:true}).click();
+    await p.getByText("来自当前应用登记，经指纹核验；请独立确认来源。",{exact:true}).waitFor();
+    assert.equal((await p.evaluate(()=>window.__registeredUninstall)).filter(c=>c.cmd==="uninstaller_launch_selected").length,0);
+    await p.getByRole("button",{name:"确认启动卸载器",exact:true}).click();
+    await p.getByText(/父进程 PID 4321/).waitFor();
+    assert.ok(await p.getByRole("button",{name:"识别登记卸载器",exact:true}).isDisabled());
+    await p.getByRole("button",{name:"刷新卸载器状态",exact:true}).click();
+    await p.getByRole("button",{name:"检查原卸载登记",exact:true}).click();
+    await p.getByText(/原登记键已全部不存在/).waitFor();
+    await p.getByRole("button",{name:"打开 Windows 已安装应用",exact:true}).click();
+    const calls=await p.evaluate(()=>window.__registeredUninstall);
+    assert.deepEqual(calls.find(c=>c.cmd==="uninstaller_choose_registered").args,{registrationId:"hkcu/64/fixture"});
+    assert.deepEqual(calls.find(c=>c.cmd==="uninstaller_check_registration").args,{registrationId:"hkcu/64/fixture",operationId:"uninstall-reg"});
+    assert.ok(calls.filter(c=>c.cmd.includes("launch_selected")||c.cmd.includes("open_windows_settings")).every(c=>Object.keys(c.args??{}).length===0));
+    assert.ok(calls.every(c=>!c.cmd.startsWith("quarantine_")));
+  }finally{await p.close();}
+});

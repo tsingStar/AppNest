@@ -89,3 +89,68 @@ mod tests {
         assert!(super::scan_raw_bounded(crate::registration_observation::MAX_REGISTRY_ENTRIES + 1).is_err());
     }
 }
+
+
+/// Read only the exact uninstall registration views selected through current
+/// inventory; reject multi-view disagreements and all non-standalone commands.
+pub fn registered_uninstaller(registration_id:&str)->Result<crate::registered_uninstaller::RegisteredUninstaller,String>{
+    use crate::registered_uninstaller::registered_candidate;
+    let report=scan();
+    let app=report.app_by_registration_id(registration_id).map_err(|e|e.to_string())?;
+    let mut commands=Vec::new();
+    for source in &app.sources{
+        let mut parts=source.splitn(3,'/');
+        let hive=match parts.next(){Some("HKLM")=>HKEY_LOCAL_MACHINE,Some("HKCU")=>HKEY_CURRENT_USER,_=>return Err("未知卸载登记来源".into())};
+        let view=match parts.next(){Some("32")=>KEY_WOW64_32KEY,Some("64")=>KEY_WOW64_64KEY,_=>return Err("未知卸载登记视图".into())};
+        let name=parts.next().filter(|s|!s.trim().is_empty()&&!s.contains('\\')&&!s.chars().any(char::is_control)).ok_or("无效卸载登记键")?;
+        let base=RegKey::predef(hive).open_subkey_with_flags(ROOT,KEY_READ|view).map_err(|e|e.to_string())?;
+        let key=base.open_subkey_with_flags(name,KEY_READ|view).map_err(|e|e.to_string())?;
+        let field=|name:&str|->Result<String,String>{
+            match key.get_value::<String,_>(name){
+                Ok(s)=>Ok(s.trim().to_owned()),
+                Err(e) if e.kind()==ErrorKind::NotFound=>Ok(String::new()),
+                Err(e)=>Err(e.to_string()),
+            }
+        };
+        if field("DisplayName")?!=app.name||field("Publisher")?!=app.publisher||
+            field("DisplayVersion")?!=app.version||field("InstallLocation")?!=app.location{
+            return Err("应用登记身份已变化，请刷新应用清单".into());
+        }
+        for label in ["SystemComponent","NoRemove","WindowsInstaller"]{
+            match key.get_value::<u32,_>(label){
+                Ok(0)=>{},Ok(_)=>return Err("系统组件、禁止移除或 MSI 登记暂不支持此自动 EXE 流程；请使用系统卸载".into()),
+                Err(e) if e.kind()==ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()),
+            }
+        }
+        let raw=key.get_raw_value("UninstallString").map_err(|e|e.to_string())?;
+        if raw.vtype!=REG_SZ||raw.bytes.len()>8192{return Err("卸载命令类型或长度不受支持，请手工选择".into());}
+        // Decode the same checked REG_SZ read, rather than following a second
+        // registry fetch with a different type or expanded environment value.
+        if raw.bytes.len()%2!=0{return Err("卸载命令编码无效".into());}
+        let mut units=raw.bytes.chunks_exact(2).map(|c|u16::from_le_bytes([c[0],c[1]])).collect::<Vec<_>>();
+        if units.last()==Some(&0){units.pop();}
+        if units.contains(&0){return Err("卸载命令含内嵌终止字符".into());}
+        commands.push(String::from_utf16(&units).map_err(|_|"卸载命令编码无效")?);
+    }
+    registered_candidate(app,&commands)
+}
+
+/// Checks only the exact previously observed registration keys, never
+/// deletes them, never treats access failure as absence.
+pub fn registered_uninstall_keys_absent(sources:&[String])->Result<bool,String>{
+    if sources.is_empty()||sources.len()>4{return Err("卸载登记来源不完整".into());}
+    let mut all_absent=true;
+    for source in sources{
+        let mut parts=source.splitn(3,'/');
+        let hive=match parts.next(){Some("hklm")=>HKEY_LOCAL_MACHINE,Some("hkcu")=>HKEY_CURRENT_USER,_=>return Err("无效登记来源".into())};
+        let view=match parts.next(){Some("32")=>KEY_WOW64_32KEY,Some("64")=>KEY_WOW64_64KEY,_=>return Err("无效登记视图".into())};
+        let name=parts.next().filter(|s|!s.trim().is_empty()&&!s.contains('\\')&&!s.chars().any(char::is_control)).ok_or("无效登记键")?;
+        let base=match RegKey::predef(hive).open_subkey_with_flags(ROOT,KEY_READ|view){
+            Ok(key)=>key,Err(e) if e.kind()==ErrorKind::NotFound=>continue,Err(e)=>return Err(e.to_string()),
+        };
+        match base.open_subkey_with_flags(name,KEY_READ|view){
+            Ok(_)=>all_absent=false,Err(e) if e.kind()==ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()),
+        }
+    }
+    Ok(all_absent)
+}

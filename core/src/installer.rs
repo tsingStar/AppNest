@@ -144,12 +144,40 @@ pub enum LaunchOutcome {
 /// This is a record only. It performs no process actions, `installer_display` is
 /// never used to execute anything, and no outcome proves installer success.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RegisteredUninstallApp {
+    pub registration_id:String,
+    pub app_name:String,
+    pub version:String,
+    pub sources:Vec<String>,
+}
+impl RegisteredUninstallApp {
+    pub fn validate(&self)->Result<(),String>{
+        let valid_text=|s:&str,max:usize|s.chars().count()<=max&&!s.chars().any(char::is_control);
+        let valid_key=|s:&str|{
+            let mut p=s.splitn(3,'/');
+            matches!(p.next(),Some("hklm"|"hkcu"))&&matches!(p.next(),Some("32"|"64"))&&
+                p.next().is_some_and(|v|!v.trim().is_empty()&&!v.contains('\\'))&&
+                valid_text(s,1024)&&s==s.to_lowercase()
+        };
+        if !valid_key(&self.registration_id)||!valid_text(&self.app_name,256)||self.app_name.trim().is_empty()||
+            !valid_text(&self.version,128)||self.sources.is_empty()||self.sources.len()>4||
+            self.sources.iter().any(|s|!valid_key(s))||self.sources.windows(2).any(|w|w[0]>=w[1])||
+            self.sources.first()!=Some(&self.registration_id){
+            return Err("invalid registered uninstall app metadata".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InstallerLaunchAudit {
     pub operation_id: String,
     pub installer_display: String,
     pub bytes: u64,
     pub sha256: String,
     pub requested_unix: i64,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub registered_app:Option<RegisteredUninstallApp>,
     pub outcome: LaunchOutcome,
 }
 
@@ -215,6 +243,7 @@ impl InstallerLaunchAudit {
             bytes,
             sha256: sha256.to_string(),
             requested_unix,
+            registered_app:None,
             outcome: LaunchOutcome::Prepared,
         })
     }
@@ -303,6 +332,7 @@ impl InstallerLaunchAudit {
         if !valid_sha256_hex(&self.sha256) {
             return Err("sha256 is not 64 lowercase hex characters".into());
         }
+        if let Some(app)=&self.registered_app{app.validate()?;}
         match &self.outcome {
             LaunchOutcome::Prepared => {}
             LaunchOutcome::Running { pid, started_unix } => {

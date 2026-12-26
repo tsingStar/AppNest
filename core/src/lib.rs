@@ -22,6 +22,8 @@ pub mod registration_observation;
 pub mod storage;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod registered_uninstaller;
 
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]

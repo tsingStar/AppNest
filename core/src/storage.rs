@@ -291,6 +291,14 @@ impl Store {
         )?;
         Ok(audit)
     }
+    pub fn prepare_registered_uninstaller_launch(&mut self,id:&str,display:&str,bytes:u64,sha256:&str,requested_unix:i64,registered_app:crate::installer::RegisteredUninstallApp)->Result<InstallerLaunchAudit>{
+        let mut audit=InstallerLaunchAudit::prepare(id,display,bytes,sha256,requested_unix)?;
+        audit.registered_app=Some(registered_app);audit.validate()?;
+        let record=serde_json::to_string(&audit)?;
+        self.0.execute("INSERT INTO uninstall_launches(operation_id,status,record) VALUES(?1,?2,?3)",
+            params![&audit.operation_id,audit.status(),&record])?;
+        Ok(audit)
+    }
     pub fn uninstaller_launch(&self,id:&str)->Result<Option<InstallerLaunchAudit>>{
         self.read_launch_audit(id,true)
     }

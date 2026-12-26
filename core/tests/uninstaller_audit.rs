@@ -28,3 +28,21 @@ fn standalone_uninstaller_audit_is_durable_and_separate_from_installation(){
     assert!(s.recent_installer_launches(10).unwrap().is_empty());
     assert!(s.recent_uninstaller_launches(0).is_err());
 }
+
+#[test]
+fn registered_uninstaller_audit_persists_exact_application_through_exit(){
+    use appnest_core::installer::RegisteredUninstallApp;
+    let dir=tempfile::tempdir().unwrap();let db=dir.path().join("uninstall.sqlite");
+    let app=RegisteredUninstallApp{registration_id:"hklm/32/fixture".into(),app_name:"Fixture".into(),version:"1".into(),sources:vec!["hklm/32/fixture".into(),"hklm/64/fixture".into()]};
+    let mut s=Store::open_path(&db).unwrap();
+    let mut bad=app.clone();bad.sources.reverse();
+    assert!(s.prepare_registered_uninstaller_launch("bad","D:\\fixture\\uninstall.exe",64,&"a".repeat(64),1,bad).is_err());
+    let a=s.prepare_registered_uninstaller_launch("registered","D:\\fixture\\uninstall.exe",64,&"a".repeat(64),1,app.clone()).unwrap();
+    assert_eq!(a.registered_app,Some(app.clone()));
+    s.record_uninstaller_started("registered",12,2).unwrap();
+    drop(s);
+    let mut s=Store::open_path(db).unwrap();
+    let ended=s.record_uninstaller_exit("registered",3,Some(0),true).unwrap();
+    assert_eq!(ended.registered_app,Some(app));
+    assert!(s.installer_launch("registered").unwrap().is_none());
+}

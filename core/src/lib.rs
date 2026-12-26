@@ -1,3 +1,4 @@
+pub mod backup_verify;
 pub mod backup_capture;
 mod backup_io;
 pub mod backup_manifest;

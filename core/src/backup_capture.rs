@@ -12,7 +12,7 @@ use std::path::{Path,PathBuf,Component};
 
 pub const MAX_MANIFEST_BYTES: usize = 16*1024*1024;
 
-fn relative_name(path:&Path)->Result<String,String>{
+pub(crate) fn relative_name(path:&Path)->Result<String,String>{
     let mut parts=Vec::new();
     for component in path.components(){
         match component {

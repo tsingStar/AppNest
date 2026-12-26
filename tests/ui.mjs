@@ -428,3 +428,55 @@ test("missing restore requires a current fully shown preview and native confirma
     assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
   }finally{await p.close();}
 });
+
+test("conflict replacement requires eligible preview, separate preparation and commit", async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:800}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__conflictCalls=[];
+    let previews=0,prepares=0,commits=0;
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      window.__conflictCalls.push({cmd,args});
+      if(cmd==="backup_choose_capture")return "D:\\vault\\cap";
+      if(cmd==="backup_verify")return ["cap","D:\\vault\\cap",3,30];
+      if(cmd==="backup_choose_original_target")return "D:\\current";
+      if(cmd==="backup_preview_original"){
+        if(++previews===1)return ["D:\\current",1,1,21,1,[],21,["changed.txt"]];
+        return ["D:\\current",1,1,1,1,[["changed.txt","Conflict"]],1,["changed.txt"]];
+      }
+      if(cmd==="backup_prepare_conflicts"){
+        prepares++;
+        return [1,"D:\\current\\appnest-conflict-fixture"];
+      }
+      if(cmd==="backup_commit_conflicts"){
+        if(++commits===1)throw Error("用户取消替换");
+        return [1,"D:\\current\\appnest-conflict-fixture"];
+      }
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"快照与还原",exact:true}).click();
+    const button=name=>p.getByRole("button",{name,exact:true});
+    await button("选择已有备份").click();await button("验证备份").click();await button("选择原位置目标").click();
+    await button("生成原位置预览").click();
+    await p.getByText("同路径内容冲突：21 项可准备",{exact:true}).waitFor();
+    assert.ok(await button("备份并准备冲突替换").isDisabled());
+    await button("生成原位置预览").click();
+    await button("备份并准备冲突替换").click();
+    await p.getByText("冲突替换待确认",{exact:true}).waitFor();
+    assert.ok((await p.evaluate(()=>window.__conflictCalls)).every(c=>c.cmd!=="backup_commit_conflicts"));
+    await button("确认执行冲突替换").click();
+    await p.getByRole("alert").filter({hasText:"用户取消替换"}).waitFor();
+    assert.equal(await button("确认执行冲突替换").count(),0);
+    await button("生成原位置预览").click();await button("备份并准备冲突替换").click();
+    await button("确认执行冲突替换").click();
+    await p.getByText(/已替换 1 个文件/).waitFor();
+    const calls=await p.evaluate(()=>window.__conflictCalls);
+    assert.equal(calls.filter(c=>c.cmd==="backup_prepare_conflicts").length,2);
+    assert.equal(calls.filter(c=>c.cmd==="backup_commit_conflicts").length,2);
+    assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+  }finally{await p.close();}
+});

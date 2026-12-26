@@ -104,11 +104,36 @@ pub(crate) fn hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).c
 
 pub(crate) fn copy_verified(source_root:&Path,dest_root:&Path,relative:&str,
     expected_bytes:u64,expected_modified:Option<SystemTime>)->Result<BackupEntry,String>{
+    copy_verified_impl(source_root,dest_root,relative,expected_bytes,expected_modified,false)
+}
+
+/// Exception for copying a single preselected existing conflict into the exact
+/// newly created audit/original_copy subtree of its source root. Never traverse
+/// or copy the audit tree itself; all normal backups still enforce disjoint roots.
+pub(crate) fn copy_verified_into_conflict_stage(source_root:&Path,dest_root:&Path,relative:&str,
+    expected_bytes:u64,expected_modified:Option<SystemTime>)->Result<BackupEntry,String>{
+    copy_verified_impl(source_root,dest_root,relative,expected_bytes,expected_modified,true)
+}
+
+fn copy_verified_impl(source_root:&Path,dest_root:&Path,relative:&str,
+    expected_bytes:u64,expected_modified:Option<SystemTime>,conflict_stage:bool)->Result<BackupEntry,String>{
     if expected_bytes>MAX_BACKUP_BYTES{return Err("backup file cap exceeded".into());}
     let modified=expected_modified.ok_or("missing source modification time")?;
     let source_root=validate_scan_root(source_root)?;
     let dest_root=validate_scan_root(dest_root)?;
-    disjoint_roots(&source_root,&dest_root)?;
+    if conflict_stage{
+        validate_backup_relative(relative)?;
+        let parent=dest_root.parent().ok_or("missing audit parent")?;
+        let audit=parent.file_name().and_then(|n|n.to_str()).ok_or("invalid audit name")?;
+        let first=relative.split('/').next().ok_or("missing source relative path")?;
+        if dest_root.file_name().and_then(|n|n.to_str())!=Some("original_copy") ||
+            parent.parent()!=Some(source_root.as_path()) ||
+            !audit.starts_with("appnest-conflict-") || first.to_lowercase()==audit.to_lowercase() {
+            return Err("invalid nested conflict backup staging root".into());
+        }
+    }else{
+        disjoint_roots(&source_root,&dest_root)?;
+    }
     let source=checked_file_path(&source_root,relative)?;
     let target=checked_file_path(&dest_root,relative)?;
     let mut input=open_read(&source)?;
@@ -155,5 +180,21 @@ mod tests {
         assert!(copy_verified(&source,&dest,"data.txt",7,Some(time)).is_err());
         assert_eq!(fs::read(dest.join("data.txt")).unwrap(),b"keep");
         assert_eq!(fs::read(source.join("data.txt")).unwrap(),b"fixture");
+    }
+    #[test]
+    fn nested_stage_exception_is_narrow(){
+        let temp=tempfile::tempdir().unwrap();
+        let source=temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("data"),b"x").unwrap();
+        let modified=fs::metadata(source.join("data")).unwrap().modified().unwrap();
+        let arbitrary=source.join("other");fs::create_dir(&arbitrary).unwrap();
+        assert!(copy_verified_into_conflict_stage(&source,&arbitrary,"data",1,Some(modified)).is_err());
+        let audit=source.join("appnest-conflict-test");fs::create_dir(&audit).unwrap();
+        let originals=audit.join("original_copy");fs::create_dir(&originals).unwrap();
+        assert!(copy_verified(&source,&originals,"data",1,Some(modified)).is_err());
+        fs::write(audit.join("inside"),b"x").unwrap();
+        assert!(copy_verified_into_conflict_stage(&source,&originals,"appnest-conflict-test/inside",1,Some(modified)).is_err());
+        assert!(!originals.join("data").exists());
     }
 }

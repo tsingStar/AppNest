@@ -1,3 +1,5 @@
+pub mod conflict_commit;
+pub mod conflict_prepare;
 mod restore_move;
 pub mod restore_missing;
 pub mod restore_preview;

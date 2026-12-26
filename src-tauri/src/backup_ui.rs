@@ -7,6 +7,8 @@ use appnest_core::{
     backup_verify::verify_backup,
     restore_plan::{RestoreDisposition,RestoreChange},
     restore_missing::restore_missing,
+    conflict_prepare::{prepare_conflicts,select_exact_conflicts,PreparedConflicts},
+    conflict_commit::commit_prepared_conflicts,
     restore_preview::preview_original_location,
 };
 use std::{path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
@@ -17,7 +19,7 @@ use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
 pub struct BackupUiState(Mutex<Selection>);
 #[derive(Default)]
 struct Selection{
-    source:Option<PathBuf>,vault:Option<PathBuf>,capture:Option<PathBuf>,destination:Option<PathBuf>,original:Option<PathBuf>,preview:Option<Vec<RestoreChange>>,
+    source:Option<PathBuf>,vault:Option<PathBuf>,capture:Option<PathBuf>,destination:Option<PathBuf>,original:Option<PathBuf>,preview:Option<Vec<RestoreChange>>,prepared:Option<PreparedConflicts>,
 }
 enum Slot{Source,Vault,Capture,Destination,Original}
 type Summary=(String,String,usize,u64);
@@ -46,7 +48,7 @@ async fn choose(app:AppHandle,slot:Slot)->Result<Option<String>,String>{
         let path=picked.into_path().map_err(|e|e.to_string())?;
         if matches!(slot,Slot::Capture){capture_parts(&path)?;}
         let display=path.display().to_string();
-        match slot{Slot::Source=>selection.source=Some(path),Slot::Vault=>selection.vault=Some(path),Slot::Capture=>{selection.capture=Some(path);selection.preview=None;},Slot::Destination=>selection.destination=Some(path),Slot::Original=>{selection.original=Some(path);selection.preview=None;}}
+        match slot{Slot::Source=>selection.source=Some(path),Slot::Vault=>selection.vault=Some(path),Slot::Capture=>{selection.capture=Some(path);selection.preview=None;selection.prepared=None;},Slot::Destination=>selection.destination=Some(path),Slot::Original=>{selection.original=Some(path);selection.preview=None;selection.prepared=None;}}
         Ok(Some(display))
     }).await.map_err(|e|e.to_string())?
 }
@@ -77,7 +79,7 @@ pub async fn backup_create(app:AppHandle)->Result<Summary,String>{
             .map_err(|e|format!("备份失败：{e}；若已创建目录，将其视为未完成：{}",target.display()))?;
         let result=summary(&target,m)?;
         selection.capture=Some(target);
-        selection.preview=None;
+        selection.preview=None;selection.prepared=None;
         Ok(result)
     }).await.map_err(|e|e.to_string())?
 }
@@ -114,7 +116,7 @@ pub async fn backup_restore(app:AppHandle)->Result<String,String>{
     }).await.map_err(|e|e.to_string())?
 }
 
-type PreviewSummary=(String,usize,usize,usize,usize,Vec<(String,String)>);
+type PreviewSummary=(String,usize,usize,usize,usize,Vec<(String,String)>,usize,Vec<String>);
 
 #[tauri::command]
 pub async fn backup_choose_original_target(app:AppHandle)->Result<Option<String>,String>{
@@ -128,7 +130,7 @@ pub async fn backup_preview_original(app:AppHandle)->Result<PreviewSummary,Strin
     tauri::async_runtime::spawn_blocking(move ||{
         let state=app.state::<BackupUiState>();
         let mut selection=state.0.lock().map_err(|_|"backup state unavailable")?;
-        selection.preview=None;
+        selection.preview=None;selection.prepared=None;
         let capture=selection.capture.as_deref().ok_or("选择已有备份")?;
         let target=selection.original.as_deref().ok_or("选择现有目标目录")?;
         let (vault,id)=capture_parts(capture)?;
@@ -153,11 +155,15 @@ pub async fn backup_preview_original(app:AppHandle)->Result<PreviewSummary,Strin
                 if missing_examples.len()<100{missing_examples.push((change.relative.clone(),label.into()));}
             }else if protected_examples.len()<100{protected_examples.push((change.relative.clone(),label.into()));}
         }
+        let mut eligible=Vec::new();let mut eligible_count=0usize;
+        for row in &changes{if row.disposition==RestoreDisposition::Conflict {
+            if let (Some(want),Some(old))=(&row.backup,&row.current){if row.relative==want.relative && want.relative==old.relative && want!=old {eligible_count+=1;if eligible.len()<20{eligible.push(row.relative.clone());}}}
+        }}
         let display=target.display().to_string();
         let remaining=100usize.saturating_sub(missing_examples.len());
         missing_examples.extend(protected_examples.into_iter().take(remaining));
         selection.preview=Some(changes);
-        Ok((display,same,missing,conflict,extra,missing_examples))
+        Ok((display,same,missing,conflict,extra,missing_examples,eligible_count,eligible))
     }).await.map_err(|e|e.to_string())?
 }
 
@@ -183,5 +189,46 @@ pub async fn backup_restore_missing(app:AppHandle)->Result<(usize,String),String
         if !confirmed{return Err("用户取消恢复，请重新生成预览".into());}
         restore_missing(vault,id,target,&operation,at,&expected,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
             .map(|(count,path)|(count,path.display().to_string()))
+    }).await.map_err(|e|e.to_string())?
+}
+
+/// Explicit staging of current and desired content, no replacement during preparation.
+#[tauri::command]
+pub async fn backup_prepare_conflicts(app:AppHandle)->Result<(usize,String),String>{
+    tauri::async_runtime::spawn_blocking(move ||{
+        let state=app.state::<BackupUiState>();
+        let mut selection=state.0.lock().map_err(|_|"backup state unavailable")?;
+        let expected=selection.preview.take().ok_or("请先生成新的原位置预览")?;
+        selection.prepared=None;
+        let capture=selection.capture.as_deref().ok_or("选择已有备份")?;
+        let target=selection.original.as_deref().ok_or("选择现有目标目录")?;
+        let (vault,id)=capture_parts(capture)?;
+        let eligible=select_exact_conflicts(&expected)?;
+        let (operation,at)=identifier("conflict")?;
+        let confirmed=app.dialog().message(format!(
+            "准备 {} 个同路径内容冲突：在目标中新建审计目录，分别保存并校验当前原件及备份版本。此阶段不会替换、移动或删除目标文件。不处理大小写别名/路径冲突/未知额外文件。请先关闭相关应用。\n\n备份：{}\n目标：{}\n确认准备替换？",eligible.len(),capture.display(),target.display()))
+            .title("AppNest 冲突文件双份备份").buttons(MessageDialogButtons::OkCancel).blocking_show();
+        if !confirmed{return Err("用户取消准备，请重新生成预览".into());}
+        let prepared=prepare_conflicts(vault,id,target,&operation,at,&expected,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
+        let summary=(prepared.count(),prepared.audit_directory().display().to_string());
+        selection.prepared=Some(prepared);
+        Ok(summary)
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn backup_commit_conflicts(app:AppHandle)->Result<(usize,String),String>{
+    tauri::async_runtime::spawn_blocking(move ||{
+        let state=app.state::<BackupUiState>();
+        let mut selection=state.0.lock().map_err(|_|"backup state unavailable")?;
+        let prepared=selection.prepared.take().ok_or("先完成冲突文件准备")?;
+        let audit=prepared.audit_directory().display().to_string();
+        let confirmed=app.dialog().message(format!(
+            "将重新验证 {} 个已准备同路径冲突文件，先把现有文件移动至审计目录保留原件，再将验证的备份版本移入空位，拒绝覆盖其他现有文件。其他冲突及额外文件保留。非原子完整重置，不保证ACL/ADS；发生失败可能部分完成，保留原件与审计。请确认应用已关闭。\n\n目标：{}\n审计目录：{}\n\n确认执行冲突文件替换？",
+            prepared.count(),prepared.target_directory().display(),audit))
+            .title("AppNest 确认受控冲突替换").buttons(MessageDialogButtons::OkCancel).blocking_show();
+        if !confirmed{return Err(format!("用户取消替换，已准备备份仍保留：{audit}；如需操作请重新预览和准备"));}
+        commit_prepared_conflicts(prepared,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
+            .map(|(n,p)|(n,p.display().to_string()))
     }).await.map_err(|e|e.to_string())?
 }

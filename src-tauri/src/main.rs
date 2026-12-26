@@ -120,7 +120,9 @@ fn main() {
             backup_ui::backup_restore,
             backup_ui::backup_choose_original_target,
             backup_ui::backup_preview_original,
-            backup_ui::backup_restore_missing
+            backup_ui::backup_restore_missing,
+            backup_ui::backup_prepare_conflicts,
+            backup_ui::backup_commit_conflicts
         ])
         .run(tauri::generate_context!())
         .expect("AppNest startup failed");

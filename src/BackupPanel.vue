@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { demo,chooseBackupSource,chooseBackupVault,chooseBackupCapture,chooseRestoreDestination,
-  createContentBackup,verifyContentBackup,restoreContentBackup,chooseOriginalTarget,previewOriginalRestore,restoreMissing,type OriginalRestorePreview,type ContentBackupSummary } from "./model";
+  createContentBackup,verifyContentBackup,restoreContentBackup,chooseOriginalTarget,previewOriginalRestore,restoreMissing,prepareConflictRestore,commitConflictRestore,type OriginalRestorePreview,type ContentBackupSummary } from "./model";
 const source=ref<string|null>(null), vault=ref<string|null>(null), capture=ref<string|null>(null), destination=ref<string|null>(null);
-const original=ref<string|null>(null),preview=ref<OriginalRestorePreview|null>(null),missingReceipt=ref<[number,string]|null>(null);
+const original=ref<string|null>(null),preview=ref<OriginalRestorePreview|null>(null),missingReceipt=ref<[number,string]|null>(null),prepared=ref<[number,string]|null>(null),conflictReceipt=ref<[number,string]|null>(null);
 const dispositions={MissingCandidate:"缺失候选",Conflict:"冲突（保护）",ExtraProtected:"额外文件（保护）"};
 const verified=ref<ContentBackupSummary|null>(null), restored=ref<string|null>(null), busy=ref(false), error=ref("");
 async function run(task:()=>Promise<void>){
@@ -13,14 +13,16 @@ async function run(task:()=>Promise<void>){
 }
 async function pickSource(){await run(async()=>{const value=await chooseBackupSource();if(value!==null)source.value=value;});}
 async function pickVault(){await run(async()=>{const value=await chooseBackupVault();if(value!==null)vault.value=value;});}
-async function pickCapture(){await run(async()=>{const value=await chooseBackupCapture();if(value!==null){capture.value=value;verified.value=null;restored.value=null;preview.value=null;missingReceipt.value=null;}});}
+async function pickCapture(){await run(async()=>{const value=await chooseBackupCapture();if(value!==null){capture.value=value;verified.value=null;restored.value=null;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;}});}
 async function pickDestination(){await run(async()=>{const value=await chooseRestoreDestination();if(value!==null){destination.value=value;restored.value=null;}});}
-async function createBackup(){await run(async()=>{const value=await createContentBackup();verified.value=value;capture.value=value[1];restored.value=null;preview.value=null;missingReceipt.value=null;});}
-async function verify(){await run(async()=>{verified.value=null;restored.value=null;preview.value=null;missingReceipt.value=null;verified.value=await verifyContentBackup();});}
+async function createBackup(){await run(async()=>{const value=await createContentBackup();verified.value=value;capture.value=value[1];restored.value=null;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;});}
+async function verify(){await run(async()=>{verified.value=null;restored.value=null;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;verified.value=await verifyContentBackup();});}
 async function restore(){await run(async()=>{restored.value=null;restored.value=await restoreContentBackup();});}
-async function pickOriginal(){await run(async()=>{const value=await chooseOriginalTarget();if(value!==null){original.value=value;preview.value=null;missingReceipt.value=null;}});}
-async function previewOriginal(){await run(async()=>{missingReceipt.value=null;preview.value=null;preview.value=await previewOriginalRestore();});}
-async function applyMissing(){await run(async()=>{missingReceipt.value=null;preview.value=null;missingReceipt.value=await restoreMissing();});}
+async function pickOriginal(){await run(async()=>{const value=await chooseOriginalTarget();if(value!==null){original.value=value;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;}});}
+async function previewOriginal(){await run(async()=>{missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;preview.value=null;preview.value=await previewOriginalRestore();});}
+async function applyMissing(){await run(async()=>{missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;preview.value=null;missingReceipt.value=await restoreMissing();});}
+async function prepareConflicts(){await run(async()=>{preview.value=null;prepared.value=null;conflictReceipt.value=null;prepared.value=await prepareConflictRestore();});}
+async function commitConflicts(){await run(async()=>{prepared.value=null;conflictReceipt.value=null;conflictReceipt.value=await commitConflictRestore();});}
 </script>
 <template>
   <header><h1>快照与还原 · 文件内容</h1></header>
@@ -74,8 +76,19 @@ async function applyMissing(){await run(async()=>{missingReceipt.value=null;prev
       <ul><li v-for="([path,kind],index) in preview[5]" :key="index">{{ path }} — {{ dispositions[kind] }}</li></ul>
       <button class="blue" :disabled="demo||busy||preview[2]===0||preview[2]>100" @click="applyMissing">只恢复缺失文件</button>
       <p>最多一次恢复100个已完整显示的缺失候选。执行前重新核验并原生确认；保留冲突与额外文件，目标下新增审计目录。此操作不是完整重置。</p>
+      <h3>同路径内容冲突：{{ preview[6] ?? 0 }} 项可准备</h3>
+      <ul><li v-for="path in (preview[7] ?? [])" :key="path">{{ path }}</li></ul>
+      <button :disabled="demo||busy||!(preview[6]&&preview[6]<=20)" @click="prepareConflicts">备份并准备冲突替换</button>
+      <p>最多20项精确路径上的内容冲突。准备阶段双份校验，不修改原件。其他冲突及额外文件继续保护。</p>
     </div>
   </section>
+  <section v-if="prepared">
+    <h2>冲突替换待确认</h2>
+    <p>已准备 {{ prepared[0] }} 项，原件及备份版本已保存：{{ prepared[1] }}</p>
+    <button class="blue" :disabled="demo||busy" @click="commitConflicts">确认执行冲突替换</button>
+    <p>将重新验证现有文件，把原件移动到审计目录后放入备份版本；不是原子完整重置。保留其他冲突与额外文件。</p>
+  </section>
+  <p v-if="conflictReceipt">已替换 {{ conflictReceipt[0] }} 个文件；原件及审计：{{ conflictReceipt[1] }}</p>
   <p v-if="missingReceipt">已恢复 {{ missingReceipt[0] }} 个缺失文件；审计目录：{{ missingReceipt[1] }}</p>
   <p v-if="busy">文件操作进行中，请稍候。</p>
   <p v-if="error" role="alert" class="warning">{{ error }}</p>

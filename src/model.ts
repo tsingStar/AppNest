@@ -218,10 +218,12 @@ export const chooseRestoreDestination=()=>backupCommand<string|null>("backup_cho
 export const createContentBackup=()=>backupCommand<ContentBackupSummary>("backup_create");
 export const verifyContentBackup=()=>backupCommand<ContentBackupSummary>("backup_verify");
 export const restoreContentBackup=()=>backupCommand<string>("backup_restore");
-export type OriginalRestorePreview=[string,number,number,number,number,[string,"MissingCandidate"|"Conflict"|"ExtraProtected"][]];
+export type OriginalRestorePreview=[string,number,number,number,number,[string,"MissingCandidate"|"Conflict"|"ExtraProtected"][],number?,string[]?];
 export const chooseOriginalTarget=()=>backupCommand<string|null>("backup_choose_original_target");
 export const previewOriginalRestore=()=>backupCommand<OriginalRestorePreview>("backup_preview_original");
 export const restoreMissing=()=>backupCommand<[number,string]>("backup_restore_missing");
+export const prepareConflictRestore=()=>backupCommand<[number,string]>("backup_prepare_conflicts");
+export const commitConflictRestore=()=>backupCommand<[number,string]>("backup_commit_conflicts");
 export function size(k?: number | null) {
   if (k == null) return "未知";
   if (k < 1024) return k + " KB";

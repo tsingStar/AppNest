@@ -655,6 +655,7 @@ test("managed app roots show durable association and baseline/previous differenc
     window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
       if(cmd==="inventory")return {apps:[app],warnings:[]};
       window.__managedCalls.push({cmd,args});
+      if(cmd==="managed_runtime_status")return {active_id:null,stopping:false,history:[]};
       if(cmd==="managed_list")return root?[summary()]:[];
       if(cmd==="managed_attach"){
         root={id:"fixture-root",registration_id:"hklm/64/fixture",app_name:"Fixture App",root_display:"D:\\fixture",approved_unix:100,shared:true};
@@ -747,6 +748,7 @@ test("directory recommendations are app-bound hints and never accept renderer pa
     window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
       if(cmd==="inventory")return {apps:[app("App A","hklm/64/a"),app("App B","hkcu/32/b")],warnings:[]};
       window.__candidateCalls.push({cmd,args});
+      if(cmd==="managed_runtime_status")return {active_id:null,stopping:false,history:[]};
       if(cmd==="managed_list")return attached?[{root,scans:0,last_unix:null,files:0,bytes:0,baseline:zero,previous:zero,examples:[]}]:[];
       if(cmd==="managed_suggest")return [{path_display:"D:\\fixture\\AppA",reason:"名称匹配（仅线索）"}];
       if(cmd==="managed_attach_suggestion"){attached=true;return root;}
@@ -782,6 +784,7 @@ test("managed migrated observation only passes a root ID and preserves logical r
     window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
       if(cmd==="inventory")return {apps:[],warnings:[]};
       window.__migratedCalls.push({cmd,args});
+      if(cmd==="managed_runtime_status")return {active_id:null,stopping:false,history:[]};
       if(cmd==="managed_list")return [row];
       if(cmd==="managed_scan_migrated")return {...row,scans:2,last_unix:102,actual_root:"D:\\vault\\appnest-migration-fixture\\data"};
       throw Error("unexpected "+cmd);
@@ -1074,5 +1077,49 @@ test("application runtime probe is explicit, path-scoped and never sends process
     const calls=await p.evaluate(()=>window.__runtimeCalls);
     assert.deepEqual(calls.find(c=>c.cmd==="app_runtime_probe").args,{registrationId:"hkcu/64/fixture"});
     assert.ok(calls.every(c=>!c.cmd.includes("kill")&&!c.cmd.includes("terminate")));
+  }finally{await p.close();}
+});
+
+
+test("managed automatic runtime observation has explicit start, persistent history and stop, with root ID only",async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  try{
+    await p.addInitScript(()=>{
+      window.isTauri=true;window.__runtimeWatchCalls=[];
+      const root={id:"root-1",registration_id:"hkcu/64/fixture",app_name:"Fixture",root_display:"D:\\fixture",approved_unix:1700000000,shared:false};
+      const zero={created:0,changed:0,missing:0};
+      const row={root,scans:0,last_unix:null,files:0,bytes:0,baseline:zero,previous:zero,examples:[]};
+      const initial={session_id:"watch-1",registration_id:root.registration_id,root_id:root.id,app_name:root.app_name,root_display:root.root_display,
+        started_unix:1700000000,deadline_unix:1700000900,last_unix:1700000000,finished_unix:null,scans:1,files:1,bytes:20,baseline:zero,previous:zero,examples:[],status:"running",reason:null};
+      let session=null;
+      window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        window.__runtimeWatchCalls.push({cmd,args});
+        if(cmd==="inventory")return{apps:[{name:"Fixture",publisher:"Vendor",version:"1",location:"D:\\fixture",kib:null,sources:["HKCU/64/fixture"],registration_id:root.registration_id}],warnings:[]};
+        if(cmd==="managed_list")return[row];
+        if(cmd==="managed_runtime_status")return{active_id:session?.status==="running"?session.session_id:null,stopping:false,history:session?[session]:[]};
+        if(cmd==="managed_runtime_start"){session=initial;return session;}
+        if(cmd==="managed_runtime_stop"){session={...session,status:"stopped",finished_unix:1700000012,scans:2,baseline:{created:1,changed:0,missing:0},last_unix:1700000010};return true;}
+        if(cmd==="managed_runtime_forget"){session=null;return true;}
+        throw Error("unexpected "+cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"资源追踪",exact:true}).click();
+    await p.getByRole("button",{name:"开始15分钟自动观察",exact:true}).click();
+    await p.getByText(/本次后台观察：watch-1/).waitFor();
+    assert.ok(await p.getByRole("button",{name:"开始15分钟自动观察",exact:true}).isDisabled());
+    await p.locator("aside").getByRole("button",{name:"全部应用",exact:true}).click();
+    await p.locator("aside").getByRole("button",{name:"资源追踪",exact:true}).click();
+    await p.getByText(/本次后台观察：watch-1/).waitFor();
+    assert.equal((await p.evaluate(()=>window.__runtimeWatchCalls)).filter(c=>c.cmd==="managed_runtime_stop").length,0);
+    await p.getByRole("button",{name:"结束自动观察",exact:true}).click();
+    await p.getByText(/手动结束 · 2 次/).waitFor();
+    await p.getByText(/相对此次起点：新增 1/).waitFor();
+    const calls=await p.evaluate(()=>window.__runtimeWatchCalls);
+    assert.deepEqual(calls.find(c=>c.cmd==="managed_runtime_start").args,{rootId:"root-1"});
+    assert.deepEqual(calls.find(c=>c.cmd==="managed_runtime_stop").args??{},{});
+    await p.getByRole("button",{name:"删除本次观察历史",exact:true}).click();
+    await p.getByText("尚无自动观察记录。请在下方的关联目录启动。",{exact:true}).waitFor();
+    assert.deepEqual((await p.evaluate(()=>window.__runtimeWatchCalls)).find(c=>c.cmd==="managed_runtime_forget").args,{sessionId:"watch-1"});
   }finally{await p.close();}
 });

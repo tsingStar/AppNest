@@ -42,7 +42,7 @@ fn get_binding(conn:&Connection,id:&str)->Result<BoundRoot>{
     validate_capture_id(id)?;
     list_bindings(conn)?.into_iter().find(|r|r.id==id).ok_or("unknown managed root".into())
 }
-fn encode_observation(o:&Observation)->Result<String>{
+pub(super) fn encode_observation(o:&Observation)->Result<String>{
     if o.files.len()>MAX_ENTRIES{return Err("managed observation entry cap exceeded".into());}
     // Validate relative keys without granting path authority.
     diff_observations(o,o)?;
@@ -50,7 +50,7 @@ fn encode_observation(o:&Observation)->Result<String>{
     if encoded.len()>MAX_OBSERVATION_JSON{return Err("managed observation exceeds local metadata cap".into());}
     Ok(encoded)
 }
-fn decode_observation(encoded:&str,expected:&Path)->Result<Observation>{
+pub(super) fn decode_observation(encoded:&str,expected:&Path)->Result<Observation>{
     if encoded.len()>MAX_OBSERVATION_JSON{return Err("managed observation exceeds local metadata cap".into());}
     let o:Observation=serde_json::from_str(encoded)?;
     if o.root!=expected{return Err("managed observation root mismatch".into());}

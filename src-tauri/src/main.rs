@@ -142,6 +142,7 @@ fn main() {
         .manage(quarantine_ui::QuarantineUiState::default())
         .manage(migration_ui::MigrationUiState::default())
         .manage(managed_ui::ManagedSuggestionState::default())
+        .manage(managed_ui::ManagedRuntimeState::default())
         .invoke_handler(tauri::generate_handler![
             inventory,
             app_runtime_probe,
@@ -201,6 +202,10 @@ fn main() {
             migration_ui::migration_release_preview,
             migration_ui::migration_release_prepare,
             migration_ui::migration_release_commit,
+            managed_ui::managed_runtime_start,
+            managed_ui::managed_runtime_status,
+            managed_ui::managed_runtime_stop,
+            managed_ui::managed_runtime_forget,
             managed_ui::managed_list,
             managed_ui::managed_attach,
             managed_ui::managed_scan,

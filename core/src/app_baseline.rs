@@ -102,7 +102,7 @@ fn check_identity(record:&AppContentBaseline,app:&App,binding:&BoundRoot)->Resul
 /// Physical file identity from a no-follow directory handle. NTFS file IDs
 /// detect replacement/recreation at the same path; this does not hold a lock
 /// against all hostile parent-path races across a later business operation.
-fn directory_identity(path:&Path)->Result<[u32;3]>{
+pub(super) fn directory_identity(path:&Path)->Result<[u32;3]>{
     use std::{fs::OpenOptions,os::windows::{fs::OpenOptionsExt,io::AsRawHandle},ffi::c_void};
     #[repr(C)] struct FileTime{low:u32,high:u32}
     #[repr(C)] struct FileInfo {

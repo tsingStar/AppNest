@@ -24,6 +24,7 @@ impl Store {
  CREATE TABLE IF NOT EXISTS uninstall_launches(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS managed_roots(root_id TEXT PRIMARY KEY NOT NULL,registration_id TEXT NOT NULL,app_name TEXT NOT NULL,root_display TEXT NOT NULL,path_key TEXT NOT NULL,approved_unix INTEGER NOT NULL,UNIQUE(registration_id,path_key));
  CREATE TABLE IF NOT EXISTS managed_root_scans(root_id TEXT PRIMARY KEY NOT NULL,baseline TEXT NOT NULL,latest TEXT NOT NULL,last_unix INTEGER NOT NULL,scan_count INTEGER NOT NULL,summary TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS managed_runtime_watches(session_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL,baseline TEXT NOT NULL,latest TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS app_content_baselines(capture_id TEXT PRIMARY KEY NOT NULL,root_id TEXT NOT NULL,registration_id TEXT NOT NULL,record TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS install_registration_evidence(operation_id TEXT PRIMARY KEY NOT NULL,baseline TEXT NOT NULL,baseline_unix INTEGER NOT NULL,after TEXT,after_unix INTEGER);")?;
         Ok(Self(db))
@@ -543,3 +544,9 @@ mod managed_store;
 mod app_baseline;
 #[cfg(windows)]
 pub use app_baseline::AppContentBaseline;
+
+#[cfg(windows)]
+#[path = "runtime_watch.rs"]
+mod runtime_watch;
+#[cfg(windows)]
+pub use runtime_watch::{RuntimeWatchSummary,RuntimeWatchStatus,RuntimeWatchView,MAX_WATCH_SECONDS,run_runtime_watch_samples};

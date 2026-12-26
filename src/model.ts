@@ -330,3 +330,19 @@ export async function probeAppRuntime(registrationId:string):Promise<Application
   if(demo)throw new Error("演示模式不读取运行进程");
   return invoke<ApplicationProcessProbe>("app_runtime_probe",{registrationId});
 }
+
+
+export type RuntimeWatchSummary={session_id:string;registration_id:string;root_id:string;app_name:string;root_display:string;started_unix:number;deadline_unix:number;last_unix:number;finished_unix:number|null;scans:number;files:number;bytes:number;baseline:ManagedChangeCounts;previous:ManagedChangeCounts;examples:[string,"Created"|"MetadataChanged"|"Missing"][];status:"running"|"stopped"|"completed"|"failed";reason:string|null};
+export type RuntimeWatchView={active_id:string|null;stopping:boolean;history:RuntimeWatchSummary[]};
+export async function runtimeWatchStatus():Promise<RuntimeWatchView>{return demo?{active_id:null,stopping:false,history:[]}:invoke<RuntimeWatchView>("managed_runtime_status");}
+export async function startRuntimeWatch(rootId:string):Promise<RuntimeWatchSummary|null>{
+  if(demo)throw new Error("演示模式不能启动实际运行观察");
+  return invoke<RuntimeWatchSummary|null>("managed_runtime_start",{rootId});
+}
+export const stopRuntimeWatch=()=>backupCommand<boolean>("managed_runtime_stop");
+
+
+export async function forgetRuntimeWatch(sessionId:string):Promise<boolean>{
+  if(demo)throw new Error("演示模式不能删除观察历史");
+  return invoke<boolean>("managed_runtime_forget",{sessionId});
+}

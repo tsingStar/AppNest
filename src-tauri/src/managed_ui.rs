@@ -113,3 +113,140 @@ pub async fn managed_scan_migrated(app:AppHandle,root_id:String)->Result<Observa
         store.capture_migrated_managed_root(&root_id,&audit,at,20_000).map_err(|e|e.to_string())
     }).await.map_err(|e|e.to_string())?
 }
+
+// One user-approved bounded watch, alive only inside this AppNest process.
+// Historical running records after a crash are not treated as live or resumed.
+use appnest_core::storage::{RuntimeWatchSummary,RuntimeWatchStatus,RuntimeWatchView,MAX_WATCH_SECONDS,run_runtime_watch_samples};
+use std::{sync::{Arc,Mutex,atomic::{AtomicBool,Ordering as AtomicOrdering}},time::Duration};
+#[derive(Default)]
+pub struct ManagedRuntimeState(Mutex<Option<ActiveWatch>>);
+struct ActiveWatch{
+    id:String,stop:Arc<AtomicBool>,finished:Arc<AtomicBool>,
+}
+struct FinishFlag(Arc<AtomicBool>);
+impl Drop for FinishFlag{fn drop(&mut self){self.0.store(true,AtomicOrdering::Release);}}
+/// Local Windows session mutex existence prevents duplicate background workers
+/// in two AppNest instances. No service or persistent OS startup configuration.
+struct WatchLease(usize);
+impl WatchLease{
+    fn acquire()->Result<Self,String>{
+        use std::ffi::c_void;
+        #[link(name="kernel32")]
+        extern "system"{fn CreateMutexW(attributes:*mut c_void,owner:i32,name:*const u16)->*mut c_void;}
+        let name:Vec<u16>="Local\\AppNest-ManagedRuntimeWatch-v1".encode_utf16().chain(Some(0)).collect();
+        let handle=unsafe{CreateMutexW(std::ptr::null_mut(),0,name.as_ptr())};
+        let last=std::io::Error::last_os_error();
+        if handle.is_null(){return Err(last.to_string());}
+        let lease=Self(handle as usize);
+        if last.raw_os_error()==Some(183){drop(lease);return Err("已有 AppNest 运行观察正在进行，请先结束该观察".into());}
+        Ok(lease)
+    }
+}
+impl Drop for WatchLease{
+    fn drop(&mut self){
+        #[link(name="kernel32")]
+        extern "system"{fn CloseHandle(h:*mut std::ffi::c_void)->i32;}
+        unsafe{CloseHandle(self.0 as *mut std::ffi::c_void);}
+    }
+}
+fn watch_clock()->Result<i64,String>{
+    let secs=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs();
+    i64::try_from(secs).map_err(|e|e.to_string())
+}
+fn bounded_report()->Result<appnest_core::inventory::Report,String>{
+    let mut report=windows::scan_raw_bounded(appnest_core::registration_observation::MAX_REGISTRY_ENTRIES)?;
+    report.normalize();Ok(report)
+}
+fn runtime_worker(db:PathBuf,id:String,deadline:i64,stop:Arc<AtomicBool>,finished:Arc<AtomicBool>,_lease:WatchLease){
+    let _finish=FinishFlag(finished);
+    let terminal=run_runtime_watch_samples(&db,&id,deadline,Duration::from_secs(10),&stop,bounded_report);
+    let (status,reason)=match terminal{
+        Ok(s)=>(s,None),
+        Err(e)=>{
+            let mut clean:String=e.chars().filter(|c|!c.is_control()).take(240).collect();
+            if clean.trim().is_empty(){clean="运行观察失败".into();}
+            (RuntimeWatchStatus::Failed,Some(clean))
+        }
+    };
+    // If the database is unavailable, the last running record remains a
+    // historical non-live record; do not pretend a terminal write succeeded.
+    if let Ok(mut store)=Store::open_path(&db){
+        let _=store.finish_runtime_watch(&id,watch_clock().unwrap_or(0),status,reason);
+    }
+}
+#[tauri::command]
+pub async fn managed_runtime_status(app:AppHandle)->Result<RuntimeWatchView,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<ManagedRuntimeState>();
+        let worker=state.0.lock().map_err(|_|"runtime status unavailable")?;
+        let active=worker.as_ref().filter(|w|!w.finished.load(AtomicOrdering::Acquire));
+        let history=match open_store(&app,false)?{
+            Some(store)=>store.runtime_watch_history().map_err(|e|e.to_string())?,
+            None=>Vec::new(),
+        };
+        Ok(RuntimeWatchView{active_id:active.map(|w|w.id.clone()),stopping:active.is_some_and(|w|w.stop.load(AtomicOrdering::Acquire)),history})
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn managed_runtime_start(app:AppHandle,root_id:String)->Result<Option<RuntimeWatchSummary>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<ManagedRuntimeState>();
+        let mut worker=state.0.lock().map_err(|_|"runtime state unavailable")?;
+        if worker.as_ref().is_some_and(|w|!w.finished.load(AtomicOrdering::Acquire)){return Err("正在观察另一关联目录".into());}
+        let _lease=WatchLease::acquire()?;
+        let mut store=open_store(&app,false)?.ok_or("先建立应用关联目录")?;
+        let binding=store.managed_root(&root_id).map_err(|e|e.to_string())?;
+        if binding.shared{return Err("跨应用共享关联目录默认保护，不启动自动观察".into());}
+        let report=bounded_report()?;
+        let registered=report.app_by_registration_id(&binding.registration_id).map_err(|e|e.to_string())?;
+        let root=validate_managed_root(&PathBuf::from(&binding.root_display))?;
+        if root!=PathBuf::from(&binding.root_display){return Err("关联目录身份改变".into());}
+        let msg=format!("只读每约10秒观察一个已关联物理目录（最多15分钟或主动停止）中的路径、大小及修改时间，每次最多20,000项。保留首末元数据、差异与历史，不读文件内容、不自动删除、不认定某进程造成变化。可能漏过两次采样间的短暂事件。关闭 AppNest 后不继续也不自动恢复。\n\n应用：{} {}\n目录：{}\n\n确认开始自动观察？",
+            registered.name,registered.version,root.display());
+        if !app.dialog().message(msg).title("AppNest 运行期间自动观察").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Ok(None);}
+        let current=bounded_report()?;
+        let current_app=current.app_by_registration_id(&binding.registration_id).map_err(|e|e.to_string())?;
+        if current_app.name!=registered.name||current_app.publisher!=registered.publisher||current_app.version!=registered.version||current_app.location!=registered.location||current_app.sources!=registered.sources{
+            return Err("应用在确认期间变化，请重新开始".into());
+        }
+        let (id,at)=identifier()?;
+        let summary=store.begin_runtime_watch(&current,&binding.registration_id,&root_id,&root,&id,at,MAX_WATCH_SECONDS).map_err(|e|e.to_string())?;
+        let db=super::database_path(&app)?;
+        let deadline=summary.deadline_unix;
+        let stop=Arc::new(AtomicBool::new(false));let finished=Arc::new(AtomicBool::new(false));
+        let (thread_stop,thread_finished,thread_id)=(stop.clone(),finished.clone(),id.clone());
+        match std::thread::Builder::new().name("appnest-runtime-watch".into()).spawn(move||runtime_worker(db,thread_id,deadline,thread_stop,thread_finished,_lease)){
+            Ok(_)=>{*worker=Some(ActiveWatch{id,stop,finished});Ok(Some(summary))}
+            Err(e)=>{
+                let _=store.finish_runtime_watch(&id,watch_clock().unwrap_or(at),RuntimeWatchStatus::Failed,Some("无法启动后台观察".into()));
+                Err(e.to_string())
+            }
+        }
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn managed_runtime_stop(app:AppHandle)->Result<bool,String>{
+    let state=app.state::<ManagedRuntimeState>();
+    let worker=state.0.lock().map_err(|_|"runtime state unavailable")?;
+    let Some(active)=worker.as_ref().filter(|w|!w.finished.load(AtomicOrdering::Acquire))else{return Ok(false);};
+    active.stop.store(true,AtomicOrdering::Release);
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn managed_runtime_forget(app:AppHandle,session_id:String)->Result<bool,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<ManagedRuntimeState>();
+        let worker=state.0.lock().map_err(|_|"runtime state unavailable")?;
+        if worker.as_ref().is_some_and(|w|!w.finished.load(AtomicOrdering::Acquire)){
+            return Err("先结束当前自动观察，再管理历史".into());
+        }
+        let _lease=WatchLease::acquire()?;
+        let mut store=open_store(&app,false)?.ok_or("没有观察历史")?;
+        let row=store.runtime_watch_history().map_err(|e|e.to_string())?.into_iter().find(|r|r.session_id==session_id).ok_or("观察记录不存在")?;
+        if row.status==RuntimeWatchStatus::Running{return Err("历史记录未确认结束，继续保留".into());}
+        if !app.dialog().message(format!("只删除这一次已结束的本地观察元数据、差异和历史记录，不影响任何关联目录、实际文件或内容备份。\n\n应用：{}\n目录：{}\n观察：{}\n\n确认删除历史记录？",
+            row.app_name,row.root_display,row.session_id)).title("AppNest 删除观察历史").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Ok(false);}
+        store.forget_runtime_watch(&session_id).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
+}

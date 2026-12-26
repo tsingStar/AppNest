@@ -221,12 +221,12 @@ function hue(s: string) {
       <button class="back" @click="open(workflowApp)"><ChevronLeft />返回应用详情</button>
       <h2>{{ page === "backup" ? "重置向导" : "卸载向导" }} · {{ workflowApp.name }}</h2>
       <p>登记安装路径：{{ workflowApp.location || "未知" }}</p>
-      <p v-if="page === 'backup'">恢复初始状态需要此前创建的文件内容备份。请选择该应用对应的备份并验证，再选择原位置目标、预览差异；没有初始备份则无法重置到初始状态。元数据快照不能代替文件备份。</p>
+      <p v-if="page === 'backup'">恢复初始状态需要此前创建的文件内容备份。使用关联目录的内容基线可直接定位并验证备份和原位置；没有初始备份则无法重置到初始状态。元数据快照不能代替文件备份。</p>
       <p v-else>请先备份必要数据并关闭应用，选择该应用可信的官方卸载器 EXE，确认启动并等待退出。卸载完成后，可明确选择残留文件进行隔离。仅支持普通 EXE，暂不支持 MSI 或带参数的卸载命令。</p>
       <p>应用名称和登记路径仅供核对，文件范围须在原生对话框中独立选择、核验并确认；不会自动清除未知数据。</p>
     </section>
     <ObservationPanel v-if="page === 'observation'" />
-    <BackupPanel v-else-if="page === 'backup'" />
+    <BackupPanel v-else-if="page === 'backup'" :key="workflowApp?.registration_id || 'manual'" :app="workflowApp" @manage="openManaged(workflowApp)" />
     <QuarantinePanel v-else-if="page === 'quarantine'" />
     <MigrationPanel v-else-if="page === 'migration'" />
     <ManagedPanel v-else-if="page === 'managed'" :apps="data.apps" :initial-registration-id="managedRegistrationId" />

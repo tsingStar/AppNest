@@ -1,7 +1,31 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed,onMounted,ref } from "vue";
 import { demo,chooseBackupSource,chooseBackupVault,chooseBackupCapture,chooseRestoreDestination,
-  createContentBackup,verifyContentBackup,restoreContentBackup,chooseOriginalTarget,previewOriginalRestore,restoreMissing,prepareConflictRestore,commitConflictRestore,type OriginalRestorePreview,type ContentBackupSummary } from "./model";
+  createContentBackup,verifyContentBackup,restoreContentBackup,chooseOriginalTarget,previewOriginalRestore,restoreMissing,prepareConflictRestore,commitConflictRestore,type OriginalRestorePreview,type ContentBackupSummary,managedList,appBaselineHistory,captureAppBaseline,selectAppBaseline,type App,type AppContentBaseline,type ManagedObservation } from "./model";
+const props=defineProps<{app?:App}>();
+const emit=defineEmits<{manage:[]}>();
+const registrationId=computed(()=>props.app?.registration_id||"");
+const roots=ref<ManagedObservation[]>([]),baselines=ref<AppContentBaseline[]>([]),rootId=ref(""),boundCapture=ref("");
+const eligible=computed(()=>roots.value.filter(r=>r.root.registration_id===registrationId.value&&!r.root.shared));
+async function refreshBaselines(){
+  if(!registrationId.value)return;
+  const [all,history]=await Promise.all([managedList(),appBaselineHistory(registrationId.value)]);
+  roots.value=all;baselines.value=history;
+  if(!eligible.value.some(r=>r.root.id===rootId.value))rootId.value=eligible.value[0]?.root.id||"";
+}
+async function captureBaseline(){await run(async()=>{
+  if(!registrationId.value||!rootId.value)return;
+  const value=await captureAppBaseline(registrationId.value,rootId.value);
+  if(value)await refreshBaselines();
+});}
+async function selectBaseline(row:AppContentBaseline){await run(async()=>{
+  if(!registrationId.value)return;
+  // Selection failure must not leave any prior writable preview visible.
+  boundCapture.value="";capture.value=null;original.value=null;verified.value=null;restored.value=null;preview.value=null;prepared.value=null;missingReceipt.value=null;conflictReceipt.value=null;
+  const value=await selectAppBaseline(registrationId.value,row.capture_id);
+  if(value){verified.value=value[0];capture.value=value[0][1];original.value=value[1];boundCapture.value=row.capture_id;}
+});}
+onMounted(()=>{if(!demo&&registrationId.value)void run(refreshBaselines);});
 const source=ref<string|null>(null), vault=ref<string|null>(null), capture=ref<string|null>(null), destination=ref<string|null>(null);
 const original=ref<string|null>(null),preview=ref<OriginalRestorePreview|null>(null),missingReceipt=ref<[number,string]|null>(null),prepared=ref<[number,string]|null>(null),conflictReceipt=ref<[number,string]|null>(null);
 const dispositions={MissingCandidate:"缺失候选",Conflict:"冲突（保护）",ExtraProtected:"额外文件（保护）"};
@@ -13,12 +37,12 @@ async function run(task:()=>Promise<void>){
 }
 async function pickSource(){await run(async()=>{const value=await chooseBackupSource();if(value!==null)source.value=value;});}
 async function pickVault(){await run(async()=>{const value=await chooseBackupVault();if(value!==null)vault.value=value;});}
-async function pickCapture(){await run(async()=>{const value=await chooseBackupCapture();if(value!==null){capture.value=value;verified.value=null;restored.value=null;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;}});}
+async function pickCapture(){await run(async()=>{const value=await chooseBackupCapture();if(value!==null){boundCapture.value="";capture.value=value;verified.value=null;restored.value=null;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;}});}
 async function pickDestination(){await run(async()=>{const value=await chooseRestoreDestination();if(value!==null){destination.value=value;restored.value=null;}});}
-async function createBackup(){await run(async()=>{const value=await createContentBackup();verified.value=value;capture.value=value[1];restored.value=null;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;});}
+async function createBackup(){await run(async()=>{const value=await createContentBackup();boundCapture.value="";verified.value=value;capture.value=value[1];restored.value=null;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;});}
 async function verify(){await run(async()=>{verified.value=null;restored.value=null;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;verified.value=await verifyContentBackup();});}
 async function restore(){await run(async()=>{restored.value=null;restored.value=await restoreContentBackup();});}
-async function pickOriginal(){await run(async()=>{const value=await chooseOriginalTarget();if(value!==null){original.value=value;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;}});}
+async function pickOriginal(){await run(async()=>{const value=await chooseOriginalTarget();if(value!==null){boundCapture.value="";original.value=value;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;}});}
 async function previewOriginal(){await run(async()=>{missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;preview.value=null;preview.value=await previewOriginalRestore();});}
 async function applyMissing(){await run(async()=>{missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;preview.value=null;missingReceipt.value=await restoreMissing();});}
 async function prepareConflicts(){await run(async()=>{preview.value=null;prepared.value=null;conflictReceipt.value=null;prepared.value=await prepareConflictRestore();});}
@@ -28,7 +52,29 @@ async function commitConflicts(){await run(async()=>{prepared.value=null;conflic
   <header><h1>快照与还原 · 文件内容</h1></header>
   <p>显式选择目录，实际备份普通文件内容并验证 SHA-256。备份不等于资源归属，也不包含注册表还原、ACL、ADS、空目录或硬链接结构。</p>
   <p v-if="demo">演示模式不可执行实际备份、验证或还原。</p>
-  <section>
+  <section v-if="registrationId">
+    <h2>应用内容基线</h2>
+    <p>应用：{{app?.name}} · {{app?.version||"未知版本"}}</p>
+    <p>在软件安装后、首次运行前明确建立文件内容基线，才能日后恢复该时点；已有应用只能备份当前状态。基线不会被运行观察更新。</p>
+    <header>
+      <button :disabled="demo||busy" @click="run(refreshBaselines)">刷新基线</button>
+      <button :disabled="busy" @click="emit('manage')">管理关联目录</button>
+      <select v-model="rootId" :disabled="demo||busy">
+        <option value="">请选择已关联的非共享目录</option>
+        <option v-for="r in eligible" :key="r.root.id" :value="r.root.id">{{r.root.root_display}}</option>
+      </select>
+      <button class="blue" :disabled="demo||busy||!rootId" @click="captureBaseline">建立应用内容基线</button>
+    </header>
+    <p v-if="!eligible.length">没有可选择的非共享关联目录。先关联确切的应用目录，未知数据不自动清理。</p>
+    <p v-if="!baselines.length">暂无应用内容基线记录。</p>
+    <div v-for="row in baselines" :key="row.capture_id">
+      <p>{{new Date(row.captured_unix*1000).toLocaleString()}} · {{row.version||"未知版本"}} · {{row.files}} 个文件 · {{row.bytes}} 字节</p>
+      <p>源：{{row.root_display}}<br/>备份库：{{row.vault_display}} · {{row.capture_id}}</p>
+      <button :disabled="demo||busy" @click="selectBaseline(row)">验证并选择此基线还原</button>
+    </div>
+    <p v-if="boundCapture">已选择应用基线 {{boundCapture}}；下方已定位已验证备份和原位置，生成差分预览后逐步确认还原。不清理额外文件。</p>
+  </section>
+  <section v-if="!boundCapture">
     <h2>创建内容备份</h2>
     <p>源目录：{{ source || "尚未选择" }}</p>
     <p>备份库目录：{{ vault || "尚未选择，优先使用非系统盘" }}</p>
@@ -43,7 +89,7 @@ async function commitConflicts(){await run(async()=>{prepared.value=null;conflic
     <h2>完整性验证</h2>
     <p>备份目录：{{ capture || "尚未选择" }}</p>
     <header>
-      <button :disabled="demo||busy" @click="pickCapture">选择已有备份</button>
+      <button :disabled="demo||busy||!!boundCapture" @click="pickCapture">选择已有备份</button>
       <button :disabled="demo||busy||!capture" @click="verify">验证备份</button>
     </header>
     <div v-if="verified">
@@ -66,7 +112,7 @@ async function commitConflicts(){await run(async()=>{prepared.value=null;conflic
     <h2>原位置还原预览（只读）</h2>
     <p>现有目标目录：{{ original || "尚未显式选择" }}</p>
     <header>
-      <button :disabled="demo||busy" @click="pickOriginal">选择原位置目标</button>
+      <button :disabled="demo||busy||!!boundCapture" @click="pickOriginal">选择原位置目标</button>
       <button :disabled="demo||busy||!verified||!original" @click="previewOriginal">生成原位置预览</button>
     </header>
     <p>通过原生确认后只读校验和比较内容。缺失是候选，不表示可直接写入；冲突及额外文件默认保护。预览不会写文件；随后可选择只恢复缺失文件，绝不覆盖或删除现有文件。</p>

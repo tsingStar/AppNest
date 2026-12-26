@@ -2,6 +2,7 @@
 #![cfg(windows)]
 use appnest_core::{
     backup_capture::capture_backup,
+    storage::{Store,AppContentBaseline}, managed_path::validate_managed_root, windows,
     backup_manifest::{validate_capture_id, BackupManifest, MAX_BACKUP_ENTRIES, MAX_BACKUP_BYTES},
     backup_restore::restore_to_new,
     backup_verify::verify_backup,
@@ -19,7 +20,7 @@ use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
 pub struct BackupUiState(Mutex<Selection>);
 #[derive(Default)]
 struct Selection{
-    source:Option<PathBuf>,vault:Option<PathBuf>,capture:Option<PathBuf>,destination:Option<PathBuf>,original:Option<PathBuf>,preview:Option<Vec<RestoreChange>>,prepared:Option<PreparedConflicts>,
+    bound_baseline:Option<AppContentBaseline>,source:Option<PathBuf>,vault:Option<PathBuf>,capture:Option<PathBuf>,destination:Option<PathBuf>,original:Option<PathBuf>,preview:Option<Vec<RestoreChange>>,prepared:Option<PreparedConflicts>,
 }
 enum Slot{Source,Vault,Capture,Destination,Original}
 type Summary=(String,String,usize,u64);
@@ -48,8 +49,99 @@ async fn choose(app:AppHandle,slot:Slot)->Result<Option<String>,String>{
         let path=picked.into_path().map_err(|e|e.to_string())?;
         if matches!(slot,Slot::Capture){capture_parts(&path)?;}
         let display=path.display().to_string();
-        match slot{Slot::Source=>selection.source=Some(path),Slot::Vault=>selection.vault=Some(path),Slot::Capture=>{selection.capture=Some(path);selection.preview=None;selection.prepared=None;},Slot::Destination=>selection.destination=Some(path),Slot::Original=>{selection.original=Some(path);selection.preview=None;selection.prepared=None;}}
+        match slot{Slot::Source=>selection.source=Some(path),Slot::Vault=>selection.vault=Some(path),Slot::Capture=>{selection.bound_baseline=None;selection.capture=Some(path);selection.preview=None;selection.prepared=None;},Slot::Destination=>selection.destination=Some(path),Slot::Original=>{selection.bound_baseline=None;selection.original=Some(path);selection.preview=None;selection.prepared=None;}}
         Ok(Some(display))
+    }).await.map_err(|e|e.to_string())?
+}
+fn baseline_store(app:&AppHandle)->Result<Option<Store>,String>{
+    let db=super::database_path(app)?;
+    if !db.try_exists().map_err(|e|e.to_string())?{return Ok(None);}
+    Store::open_path(db).map(Some).map_err(|e|e.to_string())
+}
+fn check_bound_baseline(app:&AppHandle,selection:&Selection)->Result<(),String>{
+    let Some(record)=selection.bound_baseline.as_ref() else{return Ok(());};
+    let store=baseline_store(app)?.ok_or("没有关联基线数据库")?;
+    let current=store.verify_app_baseline(&windows::scan(),&record.registration_id,&record.capture_id).map_err(|e|e.to_string())?;
+    if &current!=record||
+        selection.capture.as_deref()!=Some(PathBuf::from(&record.vault_display).join(&record.capture_id).as_path())||
+        selection.original.as_deref()!=Some(Path::new(&record.root_display)){
+        return Err("应用备份基线或目标发生变化，请重新选择基线".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn app_baseline_history(app:AppHandle,registration_id:String)->Result<Vec<AppContentBaseline>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let id=super::canonical_registration_id(&registration_id)?;
+        match baseline_store(&app)?{
+            Some(store)=>store.app_baseline_history(&id).map_err(|e|e.to_string()),
+            None=>Ok(Vec::new()),
+        }
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn app_baseline_capture(app:AppHandle,registration_id:String,root_id:String)->Result<Option<AppContentBaseline>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let id=super::canonical_registration_id(&registration_id)?;
+        let state=app.state::<BackupUiState>();
+        let _selection=state.0.lock().map_err(|_|"backup state unavailable")?;
+        let mut store=baseline_store(&app)?.ok_or("先建立应用关联目录")?;
+        let report=windows::scan();
+        let registered=report.app_by_registration_id(&id).map_err(|e|e.to_string())?;
+        let root=store.managed_root(&root_id).map_err(|e|e.to_string())?;
+        if root.registration_id!=id||root.shared{return Err("应用关联目录不匹配或存在跨应用共享，拒绝建立基线".into());}
+        let source=validate_managed_root(Path::new(&root.root_display))?;
+        if source!=PathBuf::from(&root.root_display){return Err("关联目录身份已变化".into());}
+        let Some(picked)=app.dialog().file().set_title("选择独立文件基线备份库（建议非系统盘）").blocking_pick_folder()else{return Ok(None);};
+        let vault=validate_managed_root(&picked.into_path().map_err(|e|e.to_string())?)?;
+        let (capture,at)=identifier("baseline")?;
+        if !app.dialog().message(format!("将实际复制关联目录中的普通文件并逐一核验 SHA256，最多20,000项/4GiB，只创建全新的备份目录，不修改源。此基线仅代表当前时点，只有在软件首次安装后、尚未使用时建立才可能代表初始状态。归属未知、共享及额外文件不能自动清除。请先关闭相关软件。
+
+应用：{} {}
+登记：{}
+源：{}
+备份：{}
+
+确认以当前状态建立应用内容基线？",
+            registered.name,registered.version,id,source.display(),vault.join(&capture).display()))
+            .title("AppNest 应用内容基线").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Ok(None);}
+        // Registry is re-read after user confirmation; refuse identity changes.
+        let after=windows::scan();
+        let current=after.app_by_registration_id(&id).map_err(|e|e.to_string())?;
+        if current.name!=registered.name||current.publisher!=registered.publisher||current.version!=registered.version||current.location!=registered.location||current.sources!=registered.sources{
+            return Err("应用登记在确认期间改变，请重新开始".into());
+        }
+        store.capture_app_baseline(&after,&id,&root_id,&source,&vault,&capture,at).map(Some).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn app_baseline_select(app:AppHandle,registration_id:String,capture_id:String)->Result<Option<(Summary,String)>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let id=super::canonical_registration_id(&registration_id)?;
+        let state=app.state::<BackupUiState>();
+        let mut selection=state.0.lock().map_err(|_|"backup state unavailable")?;
+        selection.bound_baseline=None;selection.capture=None;selection.original=None;selection.preview=None;selection.prepared=None;
+        let store=baseline_store(&app)?.ok_or("没有应用内容基线")?;
+        let before=store.app_baseline_for_app(&windows::scan(),&id,&capture_id).map_err(|e|e.to_string())?;
+        let target=PathBuf::from(&before.vault_display).join(&before.capture_id);
+        if !app.dialog().message(format!("先只读验证此应用的已登记文件备份、摘要及原位置，成功后定位到还原预览。不会自动写入、执行程序、覆盖或删除文件。
+
+应用：{} {}
+登记：{}
+备份：{}
+原位置：{}
+
+确认验证并选择？",
+            before.app_name,before.version,id,target.display(),before.root_display))
+            .title("AppNest 验证并选择应用基线").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Ok(None);}
+        let after=store.verify_app_baseline(&windows::scan(),&id,&capture_id).map_err(|e|e.to_string())?;
+        if after!=before{
+            return Err("基线记录已变化，请重新选择".into());
+        }
+        let display=after.root_display.clone();
+        let result=(after.capture_id.clone(),target.display().to_string(),after.files,after.bytes);
+        selection.original=Some(PathBuf::from(&display));selection.capture=Some(target);selection.bound_baseline=Some(after);
+        Ok(Some((result,display)))
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -78,7 +170,7 @@ pub async fn backup_create(app:AppHandle)->Result<Summary,String>{
         let m=capture_backup(&source,&vault,&id,at,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
             .map_err(|e|format!("备份失败：{e}；若已创建目录，将其视为未完成：{}",target.display()))?;
         let result=summary(&target,m)?;
-        selection.capture=Some(target);
+        selection.bound_baseline=None;selection.capture=Some(target);
         selection.preview=None;selection.prepared=None;
         Ok(result)
     }).await.map_err(|e|e.to_string())?
@@ -90,6 +182,7 @@ pub async fn backup_verify(app:AppHandle)->Result<Summary,String>{
         let selection=state.0.lock().map_err(|_|"backup state unavailable")?;
         let capture=selection.capture.as_deref().ok_or("选择已有备份")?;
         let (vault,id)=capture_parts(capture)?;
+        check_bound_baseline(&app,&selection)?;
         summary(capture,verify_backup(vault,id,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?)
     }).await.map_err(|e|e.to_string())?
 }
@@ -110,6 +203,7 @@ pub async fn backup_restore(app:AppHandle)->Result<String,String>{
             m.entries.len(),bytes,capture.display(),target.display()))
             .title("AppNest 新目录还原").buttons(MessageDialogButtons::OkCancel).blocking_show();
         if !confirmed{return Err("用户取消还原".into());}
+        check_bound_baseline(&app,&selection)?;
         restore_to_new(vault,id,destination,&restore_id,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
             .map(|p|p.display().to_string())
             .map_err(|e|format!("还原失败：{e}；若已创建目录，将其视为未完成：{}",target.display()))
@@ -140,6 +234,7 @@ pub async fn backup_preview_original(app:AppHandle)->Result<PreviewSummary,Strin
             .title("AppNest 原位置还原预览").buttons(MessageDialogButtons::OkCancel).blocking_show();
         if !confirmed{return Err("用户取消预览".into());}
         let (observation,at)=identifier("preview")?;
+        check_bound_baseline(&app,&selection)?;
         let changes=preview_original_location(vault,id,target,&observation,at,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
         let (mut same,mut missing,mut conflict,mut extra)=(0,0,0,0);
         let mut missing_examples=Vec::new();
@@ -187,6 +282,7 @@ pub async fn backup_restore_missing(app:AppHandle)->Result<(usize,String),String
             count,capture.display(),target.display(),audit.display()))
             .title("AppNest 缺失文件恢复").buttons(MessageDialogButtons::OkCancel).blocking_show();
         if !confirmed{return Err("用户取消恢复，请重新生成预览".into());}
+        check_bound_baseline(&app,&selection)?;
         restore_missing(vault,id,target,&operation,at,&expected,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
             .map(|(count,path)|(count,path.display().to_string()))
     }).await.map_err(|e|e.to_string())?
@@ -209,6 +305,7 @@ pub async fn backup_prepare_conflicts(app:AppHandle)->Result<(usize,String),Stri
             "准备 {} 个同路径内容冲突：在目标中新建审计目录，分别保存并校验当前原件及备份版本。此阶段不会替换、移动或删除目标文件。不处理大小写别名/路径冲突/未知额外文件。请先关闭相关应用。\n\n备份：{}\n目标：{}\n确认准备替换？",eligible.len(),capture.display(),target.display()))
             .title("AppNest 冲突文件双份备份").buttons(MessageDialogButtons::OkCancel).blocking_show();
         if !confirmed{return Err("用户取消准备，请重新生成预览".into());}
+        check_bound_baseline(&app,&selection)?;
         let prepared=prepare_conflicts(vault,id,target,&operation,at,&expected,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
         let summary=(prepared.count(),prepared.audit_directory().display().to_string());
         selection.prepared=Some(prepared);
@@ -228,6 +325,7 @@ pub async fn backup_commit_conflicts(app:AppHandle)->Result<(usize,String),Strin
             prepared.count(),prepared.target_directory().display(),audit))
             .title("AppNest 确认受控冲突替换").buttons(MessageDialogButtons::OkCancel).blocking_show();
         if !confirmed{return Err(format!("用户取消替换，已准备备份仍保留：{audit}；如需操作请重新预览和准备"));}
+        check_bound_baseline(&app,&selection)?;
         commit_prepared_conflicts(prepared,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
             .map(|(n,p)|(n,p.display().to_string()))
     }).await.map_err(|e|e.to_string())?

@@ -276,3 +276,21 @@ export type AppPreferences=[string,string,string,boolean];
 export async function readAuditOverview():Promise<AuditOverview>{return demo?[[],[],[]]:invoke<AuditOverview>("audit_overview");}
 export const inspectAuditFolder=()=>backupCommand<AuditFolderHint|null>("audit_inspect_folder");
 export async function readAppPreferences():Promise<AppPreferences>{if(demo)throw new Error("演示模式不查询实际路径");return invoke<AppPreferences>("app_preferences");}
+
+export type AppContentBaseline={
+  capture_id:string;root_id:string;registration_id:string;app_name:string;
+  publisher:string;version:string;location:string;root_display:string;vault_display:string;
+  captured_unix:number;manifest_sha256:string;files:number;bytes:number;
+};
+export type AppBaselineSelection=[ContentBackupSummary,string];
+export async function appBaselineHistory(registrationId:string):Promise<AppContentBaseline[]>{
+  return demo?[]:invoke<AppContentBaseline[]>("app_baseline_history",{registrationId});
+}
+export async function captureAppBaseline(registrationId:string,rootId:string):Promise<AppContentBaseline|null>{
+  if(demo)throw new Error("演示模式不能备份应用内容");
+  return invoke<AppContentBaseline|null>("app_baseline_capture",{registrationId,rootId});
+}
+export async function selectAppBaseline(registrationId:string,captureId:string):Promise<AppBaselineSelection|null>{
+  if(demo)throw new Error("演示模式不能选择应用内容基线");
+  return invoke<AppBaselineSelection|null>("app_baseline_select",{registrationId,captureId});
+}

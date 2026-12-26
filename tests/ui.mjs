@@ -848,6 +848,7 @@ test("application detail reset and uninstall open scoped guided workflows, never
       window.__TAURI_INTERNALS__ = {invoke: async (cmd, args) => {
         window.__workflowCalls.push({cmd,args});
         if (cmd === "inventory") return {apps:[{name:"Fixture",publisher:"Example",version:"1",location:"D:\\fixture",kib:null,sources:["HKCU/64/test"],registration_id:"hkcu/64/test"}],warnings:[]};
+        if (cmd === "managed_list" || cmd === "app_baseline_history") return [];
         if (cmd === "uninstaller_poll") return null;
         throw Error("unexpected " + cmd);
       }};
@@ -866,7 +867,7 @@ test("application detail reset and uninstall open scoped guided workflows, never
     await p.waitForFunction(()=>document.querySelector("main")?.textContent?.includes("尚无启动记录")&&!Array.from(document.querySelectorAll("button")).find(b=>b.textContent?.trim()==="选择卸载器 EXE")?.disabled);
     assert.ok(await p.getByRole("button",{name:"确认启动卸载器",exact:true}).isDisabled());
     assert.ok(await p.getByRole("button",{name:"选择卸载器 EXE",exact:true}).isEnabled());
-    assert.deepEqual((await p.evaluate(()=>window.__workflowCalls)).map(c=>c.cmd),["inventory","uninstaller_poll"]);
+    assert.deepEqual((await p.evaluate(()=>window.__workflowCalls)).map(c=>c.cmd),["inventory","managed_list","app_baseline_history","uninstaller_poll"]);
     await p.locator("aside").getByRole("button",{name:"快照与还原",exact:true}).click();
     assert.equal(await p.getByRole("heading",{name:/重置向导/}).count(),0);
   } finally { await p.close(); }
@@ -884,4 +885,44 @@ test("detail workflow guides are browsable in demo while native actions remain d
     await p.getByRole("heading",{name:/卸载向导/}).waitFor();
     assert.ok(await p.getByRole("button",{name:"选择卸载器 EXE",exact:true}).isDisabled());
   } finally {await p.close();}
+});
+
+test("application baseline is app-bound and selects verified paths for existing restore preview", async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  try{
+    await p.addInitScript(()=>{
+      window.isTauri=true;
+      window.__baselineCalls=[];
+      const id="hkcu/64/fixture";
+      const row={capture_id:"baseline-1",root_id:"root-1",registration_id:id,app_name:"Fixture",publisher:"Fixture",version:"1",location:"D:\\source",root_display:"D:\\source",vault_display:"D:\\vault",captured_unix:1700000000,manifest_sha256:"a".repeat(64),files:2,bytes:50};
+      let history=[];
+      const root=(rootId,shared,registration_id=id)=>({root:{id:rootId,registration_id,app_name:"Fixture",root_display:"D:\\source",approved_unix:1699999999,shared},scans:0,files:0,bytes:0,baseline:{created:0,changed:0,missing:0},previous:{created:0,changed:0,missing:0},examples:[]});
+      window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        window.__baselineCalls.push({cmd,args});
+        if(cmd==="inventory")return{apps:[{name:"Fixture",publisher:"Fixture",version:"1",location:"D:\\source",kib:null,sources:["HKCU/64/fixture"],registration_id:id}],warnings:[]};
+        if(cmd==="managed_list")return[root("root-1",false),root("shared",true),root("foreign",false,"hkcu/64/other")];
+        if(cmd==="app_baseline_history")return history;
+        if(cmd==="app_baseline_capture"){history=[row];return row;}
+        if(cmd==="app_baseline_select")return [[row.capture_id,"D:\\vault\\baseline-1",row.files,row.bytes],row.root_display];
+        if(cmd==="backup_preview_original")return ["D:\\source",1,1,0,1,[["missing","MissingCandidate"],["extra","ExtraProtected"]],0,[]];
+        throw Error("unexpected "+cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("button.row").click();
+    await p.getByRole("button",{name:"重置",exact:true}).click();
+    await p.getByRole("heading",{name:"应用内容基线",exact:true}).waitFor();
+    await p.getByRole("button",{name:"建立应用内容基线",exact:true}).click();
+    await p.getByRole("button",{name:"验证并选择此基线还原",exact:true}).click();
+    await p.getByText(/已选择应用基线 baseline-1/).waitFor();
+    await p.getByText("现有目标目录：D:\\source",{exact:true}).waitFor();
+    await p.getByRole("button",{name:"生成原位置预览",exact:true}).click();
+    await p.getByText("一致 1 · 缺失候选 1 · 冲突 0 · 受保护额外 1",{exact:true}).waitFor();
+    assert.ok(await p.getByRole("button",{name:"只恢复缺失文件",exact:true}).isEnabled());
+    assert.ok(await p.getByRole("button",{name:"选择已有备份",exact:true}).isDisabled());
+    const calls=await p.evaluate(()=>window.__baselineCalls);
+    assert.deepEqual(calls.find(c=>c.cmd==="app_baseline_capture").args,{registrationId:"hkcu/64/fixture",rootId:"root-1"});
+    assert.deepEqual(calls.find(c=>c.cmd==="app_baseline_select").args,{registrationId:"hkcu/64/fixture",captureId:"baseline-1"});
+    assert.ok(calls.every(c=>!c.cmd.includes("restore_missing")&&!c.cmd.includes("commit_conflict")));
+  }finally{await p.close();}
 });

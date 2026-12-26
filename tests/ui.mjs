@@ -480,3 +480,50 @@ test("conflict replacement requires eligible preview, separate preparation and c
     assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
   }finally{await p.close();}
 });
+
+test("quarantine requires explicit roots, all selected files and fresh native confirmation",async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:800}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__quarantineCalls=[];
+    let picks=0,applies=0;
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      window.__quarantineCalls.push({cmd,args});
+      if(cmd==="quarantine_choose_source")return "D:\\source";
+      if(cmd==="quarantine_choose_vault")return "D:\\vault";
+      if(cmd==="quarantine_choose_files"){
+        if(++picks===1)return null;
+        if(picks===2)return [2,9,[["one.txt",4]]];
+        return [2,9,[["one.txt",4],["nested/two.txt",5]]];
+      }
+      if(cmd==="quarantine_apply"){
+        if(++applies===1)throw Error("用户取消隔离，请重新预览");
+        return [2,"D:\\vault\\appnest-quarantine-fixture\\payload"];
+      }
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"卸载与回收站",exact:true}).click();
+    const button=name=>p.getByRole("button",{name,exact:true});
+    assert.ok(await button("逐个选择文件并预览").isDisabled());
+    await button("选择残留文件根").click();await button("选择回收库").click();
+    await button("逐个选择文件并预览").click();
+    await button("逐个选择文件并预览").click();
+    await p.getByText("已选 2 个文件 · 9 字节",{exact:true}).waitFor();
+    assert.ok(await button("确认移入回收站").isDisabled());
+    await button("逐个选择文件并预览").click();
+    await p.getByText("nested/two.txt — 5 字节",{exact:true}).waitFor();
+    await button("确认移入回收站").click();
+    await p.getByRole("alert").filter({hasText:"用户取消隔离"}).waitFor();
+    assert.equal(await button("确认移入回收站").count(),0);
+    await button("逐个选择文件并预览").click();
+    await button("确认移入回收站").click();
+    await p.getByText("已隔离 2 个文件。",{exact:true}).waitFor();
+    const calls=await p.evaluate(()=>window.__quarantineCalls);
+    assert.equal(calls.filter(c=>c.cmd==="quarantine_apply").length,2);
+    assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+  }finally{await p.close();}
+});

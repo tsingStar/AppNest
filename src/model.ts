@@ -231,3 +231,9 @@ export function size(k?: number | null) {
     ? (k / 1048576).toFixed(2) + " GB"
     : (k / 1024).toFixed(1) + " MB";
 }
+
+export type QuarantinePreview=[number,number,[string,number][]];
+export const chooseQuarantineSource=()=>backupCommand<string|null>("quarantine_choose_source");
+export const chooseQuarantineVault=()=>backupCommand<string|null>("quarantine_choose_vault");
+export const chooseQuarantineFiles=()=>backupCommand<QuarantinePreview|null>("quarantine_choose_files");
+export const applyQuarantine=()=>backupCommand<[number,string]>("quarantine_apply");

@@ -4,6 +4,8 @@ mod install_observation;
 #[cfg(windows)]
 mod backup_ui;
 #[cfg(windows)]
+mod quarantine_ui;
+#[cfg(windows)]
 #[tauri::command]
 async fn inventory() -> Result<appnest_core::inventory::Report, String> {
     tauri::async_runtime::spawn_blocking(appnest_core::windows::scan)
@@ -95,6 +97,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(install_observation::ObservationUiState::default())
         .manage(backup_ui::BackupUiState::default())
+        .manage(quarantine_ui::QuarantineUiState::default())
         .invoke_handler(tauri::generate_handler![
             inventory,
             registration_snapshot_capture,
@@ -122,7 +125,11 @@ fn main() {
             backup_ui::backup_preview_original,
             backup_ui::backup_restore_missing,
             backup_ui::backup_prepare_conflicts,
-            backup_ui::backup_commit_conflicts
+            backup_ui::backup_commit_conflicts,
+            quarantine_ui::quarantine_choose_source,
+            quarantine_ui::quarantine_choose_vault,
+            quarantine_ui::quarantine_choose_files,
+            quarantine_ui::quarantine_apply
         ])
         .run(tauri::generate_context!())
         .expect("AppNest startup failed");

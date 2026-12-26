@@ -30,6 +30,13 @@ fn same_drive(a:&Path,b:&Path)->Result<(),String>{
 #[cfg(not(windows))]
 fn same_drive(_a:&Path,_b:&Path)->Result<(),String>{Err("quarantine supported only on Windows".into())}
 
+// Preflight the two explicitly selected roots without writing or hashing files.
+pub fn validate_quarantine_roots(source:&Path,vault:&Path)->Result<(PathBuf,PathBuf),String>{
+    let source=validate_scan_root(source)?;
+    let vault=validate_scan_root(vault)?;
+    disjoint_roots(&source,&vault)?;same_drive(&source,&vault)?;
+    Ok((source,vault))
+}
 /// Trusted caller must obtain confirmation of the exact selected files. Only
 /// their fresh fingerprints are moved; unknown/unselected resources are untouched.
 pub fn quarantine_selected(source:&Path,vault:&Path,operation_id:&str,at:i64,
@@ -38,10 +45,9 @@ pub fn quarantine_selected(source:&Path,vault:&Path,operation_id:&str,at:i64,
     validate_backup_limits(max_entries,max_bytes)?;
     selected.validate(max_entries,max_bytes)?;
     if selected.entries.is_empty()||selected.entries.len()>MAX_SELECTED_FILES{return Err("quarantine requires 1 to 100 selected files".into());}
-    let source=validate_scan_root(source)?;
-    let vault=validate_scan_root(vault)?;
-    disjoint_roots(&source,&vault)?;same_drive(&source,&vault)?;
+    let (source,vault)=validate_quarantine_roots(source,vault)?;
     let display=source.to_str().ok_or("non-Unicode quarantine source")?.to_owned();
+    if selected.root_display!=display{return Err("selected preview root changed".into());}
     let manifest=BackupManifest::new("payload".into(),at,display,selected.entries.clone(),max_entries,max_bytes)?;
     let mut parents=BTreeSet::new();
     for entry in &manifest.entries{

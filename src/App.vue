@@ -30,7 +30,8 @@ import {
 } from "./model";
 import ObservationPanel from "./ObservationPanel.vue";
 import BackupPanel from "./BackupPanel.vue";
-const page = ref<"inventory" | "observation" | "backup">("inventory"),
+import QuarantinePanel from "./QuarantinePanel.vue";
+const page = ref<"inventory" | "observation" | "backup" | "quarantine">("inventory"),
   data = ref<Report>({ apps: [], warnings: [] }),
   busy = ref(false),
   failed = ref(false),
@@ -114,6 +115,7 @@ function openObservation() {
   current.value = undefined;
 }
 function openBackup(){page.value="backup";current.value=undefined;}
+function openQuarantine(){page.value="quarantine";current.value=undefined;}
 const list = computed(() => {
   const arr = data.value.apps.filter(
     (a) =>
@@ -175,6 +177,9 @@ function hue(s: string) {
       >
         <component :is="icon" />{{ label }}
       </button>
+      <button v-else-if="label === '卸载与回收站'" :class="{ active: page === 'quarantine' }" @click="openQuarantine">
+        <component :is="icon" />{{ label }}
+      </button>
       <button v-else-if="label === '快照与还原'" :class="{ active: page === 'backup' }" @click="openBackup">
         <component :is="icon" />{{ label }}
       </button>
@@ -190,6 +195,7 @@ function hue(s: string) {
     </div>
     <ObservationPanel v-if="page === 'observation'" />
     <BackupPanel v-else-if="page === 'backup'" />
+    <QuarantinePanel v-else-if="page === 'quarantine'" />
     <template v-else-if="!current">
       <header>
         <h1>全部应用</h1>

@@ -38,3 +38,17 @@ fn outside_paths_internal_audits_and_stale_content_are_protected(){
     assert!(quarantine_selected(&source,&vault,"stale",101,&selected,20,1024).is_err());
     assert_eq!(fs::read(&file).unwrap(),b"new");assert!(!vault.join("stale").exists());
 }
+
+#[test]
+fn preview_does_not_authorize_another_root_with_identical_content(){
+    let temp=tempfile::tempdir().unwrap();
+    let source=temp.path().join("source");let other=temp.path().join("other");let vault=temp.path().join("vault");
+    for path in [&source,&other,&vault]{fs::create_dir(path).unwrap();fs::write(path.join("file"),b"same").unwrap();}
+    let selected=observe_selected_files(&source,&[source.join("file")],"preview",100,20,1024).unwrap();
+    assert!(quarantine_selected(&other,&vault,"wrong",101,&selected,20,1024).is_err());
+    assert_eq!(fs::read(other.join("file")).unwrap(),b"same");
+    assert!(!vault.join("wrong").exists());
+    assert!(appnest_core::quarantine::validate_quarantine_roots(&source,&source).is_err());
+    let alias=source.join("alias");fs::hard_link(source.join("file"),&alias).unwrap();
+    assert!(observe_selected_files(&source,&[alias],"hard",100,20,1024).is_err());
+}

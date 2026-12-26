@@ -284,3 +284,47 @@ fn observation_history_summaries_are_bounded_and_ordered() {
     assert_eq!((records[1].created, records[1].metadata_changed, records[1].missing), (1,1,0));
     assert_eq!(store.recent_install_observations(1).unwrap().len(), 1);
 }
+
+
+#[test]
+fn durable_installer_launch_audit() {
+    use appnest_core::installer::LaunchOutcome;
+    use appnest_core::storage::Store;
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("launch.sqlite");
+    let sha = "a".repeat(64);
+    let (exited, failed) = {
+        let mut store = Store::open_path(&db).unwrap();
+        for id in ["launch-one", "launch-fail", "terminal"] {
+            store.begin_install_observation(id, None, 100, obs(&[])).unwrap();
+        }
+        store.cancel_install_observation("terminal", 101, "cancelled").unwrap();
+        assert!(store.prepare_installer_launch("unknown", "test.exe", 64, &sha, 110).is_err());
+        assert!(store.prepare_installer_launch("terminal", "test.exe", 64, &sha, 110).is_err());
+        assert!(store.prepare_installer_launch("launch-one", "test.exe", 64, &sha, 99).is_err());
+        assert!(store.prepare_installer_launch("launch-one", "test.exe", 64, "invalid", 110).is_err());
+        let prepared = store.prepare_installer_launch("launch-one", "test.exe", 64, &sha, 110).unwrap();
+        assert!(matches!(prepared.outcome, LaunchOutcome::Prepared));
+        assert!(store.prepare_installer_launch("launch-one", "test.exe", 64, &sha, 111).is_err());
+        assert!(store.record_installer_started("launch-one", 0, 111).is_err());
+        let running = store.record_installer_started("launch-one", 23, 111).unwrap();
+        assert!(matches!(running.outcome, LaunchOutcome::Running { pid: 23, started_unix: 111 }));
+        assert!(store.record_installer_started("launch-one", 24, 112).is_err());
+        assert!(store.record_installer_launch_failure("launch-one", 112, "wrong").is_err());
+        assert!(store.record_installer_exit("launch-one", 110, Some(7), false).is_err());
+        assert!(store.record_installer_exit("launch-one", 112, Some(7), true).is_err());
+        assert_eq!(store.installer_launch("launch-one").unwrap(), Some(running));
+        let exited = store.record_installer_exit("launch-one", 113, Some(7), false).unwrap();
+        assert!(matches!(exited.outcome, LaunchOutcome::Exited { pid: 23, exit_code: Some(7), succeeded: false, .. }));
+        store.prepare_installer_launch("launch-fail", "test.exe", 64, &sha, 110).unwrap();
+        let failed = store.record_installer_launch_failure("launch-fail", 111, "fixture failure").unwrap();
+        assert!(matches!(&failed.outcome, LaunchOutcome::LaunchFailed { reason, .. } if reason == "fixture failure"));
+        assert!(store.record_installer_started("launch-fail", 23, 112).is_err());
+        assert!(store.record_installer_launch_failure("launch-fail", 112, "again").is_err());
+        (exited, failed)
+    };
+    let store = Store::open_path(&db).unwrap();
+    assert_eq!(store.installer_launch("launch-one").unwrap(), Some(exited));
+    assert_eq!(store.installer_launch("launch-fail").unwrap(), Some(failed));
+    assert_eq!(store.installer_launch("unknown").unwrap(), None);
+}

@@ -1,5 +1,6 @@
 use crate::{
     installation::{InstallObservationSummary, InstallSession},
+    installer::InstallerLaunchAudit,
     inventory::{RegistrationLookupError, Report},
     monitor::Observation,
     snapshot::Manifest,
@@ -17,7 +18,8 @@ impl Store {
     pub fn open(db: Connection) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS inventory(app TEXT PRIMARY KEY, resources TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY,app TEXT NOT NULL,captured INTEGER NOT NULL,resources TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS install_observations(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);")?;
+ CREATE TABLE IF NOT EXISTS install_observations(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS install_launches(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);")?;
         Ok(Self(db))
     }
     pub fn record(&self, app: &str, items: &[Resource]) -> Result<()> {
@@ -216,5 +218,142 @@ impl Store {
         }
         tx.commit()?;
         Ok(session)
+    }
+    /// Prepares a launch audit for an existing pending install observation.
+    ///
+    /// In one transaction the matching `install_observations` row is loaded,
+    /// its session is validated and confirmed to be the same pending operation
+    /// whose start does not postdate `requested_unix`. A duplicate operation
+    /// identifier is rejected by the primary key; existing rows are never
+    /// replaced. The recorded display text and digests are stored only as data
+    /// and are never used for filesystem access.
+    pub fn prepare_installer_launch(
+        &mut self,
+        id: &str,
+        display: &str,
+        bytes: u64,
+        sha256: &str,
+        requested_unix: i64,
+    ) -> Result<InstallerLaunchAudit> {
+        let tx = self.0.transaction()?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT status,record FROM install_observations WHERE operation_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((status, record)) = row else {
+            return Err(format!("unknown install observation: {}", id).into());
+        };
+        let session: InstallSession = serde_json::from_str(&record)?;
+        session.validate()?;
+        if session.operation_id != id || session.status() != status {
+            return Err(format!("install observation {} has inconsistent state", id).into());
+        }
+        if status != "pending" {
+            return Err(format!("install observation {} is not pending", id).into());
+        }
+        if requested_unix < session.started_unix {
+            return Err(format!(
+                "installer launch {} requested before install session start",
+                id
+            )
+            .into());
+        }
+        let audit = InstallerLaunchAudit::prepare(id, display, bytes, sha256, requested_unix)?;
+        let record = serde_json::to_string(&audit)?;
+        tx.execute(
+            "INSERT INTO install_launches(operation_id,status,record) VALUES(?1,?2,?3)",
+            params![&audit.operation_id, audit.status(), &record],
+        )?;
+        tx.commit()?;
+        Ok(audit)
+    }
+    /// Reads a stored launch audit; the record's identifier and status must
+    /// match the row and the audit must fully validate.
+    pub fn installer_launch(&self, id: &str) -> Result<Option<InstallerLaunchAudit>> {
+        let row: Option<(String, String)> = self
+            .0
+            .query_row(
+                "SELECT status,record FROM install_launches WHERE operation_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((status, record)) = row else {
+            return Ok(None);
+        };
+        let audit: InstallerLaunchAudit = serde_json::from_str(&record)?;
+        audit.validate()?;
+        if audit.operation_id != id || audit.status() != status {
+            return Err(format!("installer launch {} has inconsistent state", id).into());
+        }
+        Ok(Some(audit))
+    }
+    pub fn record_installer_started(
+        &mut self,
+        id: &str,
+        pid: u32,
+        started_unix: i64,
+    ) -> Result<InstallerLaunchAudit> {
+        self.transition_installer_launch(id, |a| a.started(pid, started_unix))
+    }
+    pub fn record_installer_exit(
+        &mut self,
+        id: &str,
+        finished_unix: i64,
+        exit_code: Option<i32>,
+        succeeded: bool,
+    ) -> Result<InstallerLaunchAudit> {
+        self.transition_installer_launch(id, |a| a.exited(finished_unix, exit_code, succeeded))
+    }
+    pub fn record_installer_launch_failure(
+        &mut self,
+        id: &str,
+        finished_unix: i64,
+        reason: &str,
+    ) -> Result<InstallerLaunchAudit> {
+        self.transition_installer_launch(id, |a| a.failed(finished_unix, reason))
+    }
+    /// In one transaction loads the stored launch audit, validates it, applies
+    /// a domain transition, and updates the row conditioned on its prior status.
+    /// Exactly one row must change or the transaction fails.
+    fn transition_installer_launch<F>(
+        &mut self,
+        id: &str,
+        apply: F,
+    ) -> Result<InstallerLaunchAudit>
+    where
+        F: FnOnce(&mut InstallerLaunchAudit) -> std::result::Result<(), String>,
+    {
+        let tx = self.0.transaction()?;
+        let row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT status,record FROM install_launches WHERE operation_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((status, record)) = row else {
+            return Err(format!("unknown installer launch: {}", id).into());
+        };
+        let mut audit: InstallerLaunchAudit = serde_json::from_str(&record)?;
+        audit.validate()?;
+        if audit.operation_id != id || audit.status() != status {
+            return Err(format!("installer launch {} has inconsistent state", id).into());
+        }
+        apply(&mut audit)?;
+        let new_status = audit.status().to_string();
+        let record = serde_json::to_string(&audit)?;
+        let updated = tx.execute(
+            "UPDATE install_launches SET status=?2,record=?3 WHERE operation_id=?1 AND status=?4",
+            params![id, &new_status, &record, &status],
+        )?;
+        if updated != 1 {
+            return Err(format!("installer launch {} was not updated", id).into());
+        }
+        tx.commit()?;
+        Ok(audit)
     }
 }

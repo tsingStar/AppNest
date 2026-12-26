@@ -119,3 +119,223 @@ pub fn launch_installer(candidate: &InstallerCandidate) -> Result<InstallerProce
     let child = std::process::Command::new(candidate.path()).current_dir(parent).spawn().map_err(|e| format!("installer launch failed: {e}"))?;
     Ok(InstallerProcess { child })
 }
+
+/// Maximum length of a canonical installer launch operation identifier.
+pub const MAX_OPERATION_ID_LEN: usize = 128;
+/// Maximum length of an installer display name carried in an audit record.
+pub const MAX_INSTALLER_DISPLAY_LEN: usize = 256;
+/// Maximum length of a recorded launch failure reason.
+pub const MAX_LAUNCH_FAILURE_REASON_LEN: usize = 512;
+
+/// Outcome of an explicit installer launch attempt as last recorded.
+///
+/// A `Running` outcome records only that a process was started; it is not a live
+/// observation and does not imply the child process or installer still runs.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LaunchOutcome {
+    Prepared,
+    Running { pid: u32, started_unix: i64 },
+    Exited { pid: u32, started_unix: i64, finished_unix: i64, exit_code: Option<i32>, succeeded: bool },
+    LaunchFailed { finished_unix: i64, reason: String },
+}
+
+/// Serializable description of an installer launch attempt.
+///
+/// This is a record only. It performs no process actions, `installer_display` is
+/// never used to execute anything, and no outcome proves installer success.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InstallerLaunchAudit {
+    pub operation_id: String,
+    pub installer_display: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub requested_unix: i64,
+    pub outcome: LaunchOutcome,
+}
+
+fn valid_operation_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_OPERATION_ID_LEN
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes.last().is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn valid_installer_display(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_INSTALLER_DISPLAY_LEN
+        && value.chars().all(|c| !c.is_control())
+}
+
+fn valid_failure_reason(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_LAUNCH_FAILURE_REASON_LEN
+        && value.chars().all(|c| !c.is_control())
+}
+
+fn valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_byte_cap(bytes: u64) -> bool {
+    bytes > 0 && bytes <= MAX_INSTALLER_BYTES
+}
+
+impl InstallerLaunchAudit {
+    /// Builds a prepared audit record. The caller must obtain explicit user
+    /// confirmation separately; this method does not launch or examine any file.
+    pub fn prepare(
+        id: &str,
+        display: &str,
+        bytes: u64,
+        sha256: &str,
+        requested_unix: i64,
+    ) -> Result<Self, String> {
+        if !valid_operation_id(id) {
+            return Err(format!(
+                "operation id must be 1-{MAX_OPERATION_ID_LEN} canonical ASCII characters"
+            ));
+        }
+        let display = display.trim();
+        if !valid_installer_display(display) {
+            return Err(format!(
+                "installer display must be nonempty, control-free, and at most {MAX_INSTALLER_DISPLAY_LEN} characters"
+            ));
+        }
+        if !valid_byte_cap(bytes) {
+            return Err("installer byte count outside allowed range".into());
+        }
+        if !valid_sha256_hex(sha256) {
+            return Err("sha256 must be exactly 64 lowercase hex characters".into());
+        }
+        Ok(Self {
+            operation_id: id.to_string(),
+            installer_display: display.to_string(),
+            bytes,
+            sha256: sha256.to_string(),
+            requested_unix,
+            outcome: LaunchOutcome::Prepared,
+        })
+    }
+
+    /// Records that a launch attempt started the process. This does not observe
+    /// the process, its children, or the installer.
+    pub fn started(&mut self, pid: u32, started_unix: i64) -> Result<(), String> {
+        if !matches!(self.outcome, LaunchOutcome::Prepared) {
+            return Err("installer can only start from the prepared state".into());
+        }
+        if pid == 0 {
+            return Err("installer process id must be nonzero".into());
+        }
+        if started_unix < self.requested_unix {
+            return Err("start time precedes the requested time".into());
+        }
+        self.outcome = LaunchOutcome::Running { pid, started_unix };
+        Ok(())
+    }
+
+    /// Records an observed direct-process exit. Success must agree with a zero
+    /// exit code; an absent exit code can never be recorded as success.
+    pub fn exited(
+        &mut self,
+        finished_unix: i64,
+        exit_code: Option<i32>,
+        succeeded: bool,
+    ) -> Result<(), String> {
+        let (pid, started_unix) = match &self.outcome {
+            LaunchOutcome::Running { pid, started_unix } => (*pid, *started_unix),
+            _ => return Err("installer can only exit from the running state".into()),
+        };
+        if finished_unix < started_unix {
+            return Err("finish time precedes the start time".into());
+        }
+        if succeeded != (exit_code == Some(0)) {
+            return Err("success flag must match a zero exit code".into());
+        }
+        self.outcome = LaunchOutcome::Exited { pid, started_unix, finished_unix, exit_code, succeeded };
+        Ok(())
+    }
+
+    /// Records a launch failure. Only the prepared state is accepted: a launch
+    /// failure means no process was started, so it must not replace a recorded
+    /// PID. A poll failure after `Running` is not a launch failure; the recorded
+    /// `Running` outcome remains the last known status and is unknown until an
+    /// actual exit is observed.
+    pub fn failed(&mut self, finished_unix: i64, reason: &str) -> Result<(), String> {
+        if !matches!(self.outcome, LaunchOutcome::Prepared) {
+            return Err("installer launch failure is only allowed before a process is recorded".into());
+        }
+        let reason = reason.trim();
+        if !valid_failure_reason(reason) {
+            return Err(format!(
+                "launch failure reason must be nonempty, control-free, and at most {MAX_LAUNCH_FAILURE_REASON_LEN} characters"
+            ));
+        }
+        if finished_unix < self.requested_unix {
+            return Err("failure time precedes the launch attempt".into());
+        }
+        self.outcome = LaunchOutcome::LaunchFailed { finished_unix, reason: reason.to_string() };
+        Ok(())
+    }
+
+    /// Returns the recorded status name, independent of any live process state.
+    pub fn status(&self) -> &str {
+        match &self.outcome {
+            LaunchOutcome::Prepared => "prepared",
+            LaunchOutcome::Running { .. } => "running",
+            LaunchOutcome::Exited { .. } => "exited",
+            LaunchOutcome::LaunchFailed { .. } => "launch_failed",
+        }
+    }
+
+    /// Checks that a stored audit record is internally consistent.
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_operation_id(&self.operation_id) {
+            return Err("operation id is not canonical".into());
+        }
+        if !valid_installer_display(&self.installer_display) || self.installer_display.trim() != self.installer_display {
+            return Err("installer display is invalid".into());
+        }
+        if !valid_byte_cap(self.bytes) {
+            return Err("installer byte count outside allowed range".into());
+        }
+        if !valid_sha256_hex(&self.sha256) {
+            return Err("sha256 is not 64 lowercase hex characters".into());
+        }
+        match &self.outcome {
+            LaunchOutcome::Prepared => {}
+            LaunchOutcome::Running { pid, started_unix } => {
+                if *pid == 0 {
+                    return Err("installer process id must be nonzero".into());
+                }
+                if *started_unix < self.requested_unix {
+                    return Err("start time precedes the requested time".into());
+                }
+            }
+            LaunchOutcome::Exited { pid, started_unix, finished_unix, exit_code, succeeded } => {
+                if *pid == 0 {
+                    return Err("installer process id must be nonzero".into());
+                }
+                if *started_unix < self.requested_unix {
+                    return Err("start time precedes the requested time".into());
+                }
+                if *finished_unix < *started_unix {
+                    return Err("finish time precedes the start time".into());
+                }
+                if *succeeded != (*exit_code == Some(0)) {
+                    return Err("success flag must match a zero exit code".into());
+                }
+            }
+            LaunchOutcome::LaunchFailed { finished_unix, reason } => {
+                if !valid_failure_reason(reason) || reason.trim() != reason {
+                    return Err("launch failure reason is invalid".into());
+                }
+                if *finished_unix < self.requested_unix {
+                    return Err("failure time precedes the launch attempt".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}

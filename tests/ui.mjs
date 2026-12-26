@@ -838,3 +838,50 @@ test("demo audit and settings remain read-only and disable native selection",asy
     assert.ok(await p.getByRole("button",{name:"刷新信息",exact:true}).isDisabled());
   }finally{await p.close();}
 });
+
+test("application detail reset and uninstall open scoped guided workflows, never execute on navigation", async () => {
+  const p = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  try {
+    await p.addInitScript(() => {
+      window.isTauri = true;
+      window.__workflowCalls = [];
+      window.__TAURI_INTERNALS__ = {invoke: async (cmd, args) => {
+        window.__workflowCalls.push({cmd,args});
+        if (cmd === "inventory") return {apps:[{name:"Fixture",publisher:"Example",version:"1",location:"D:\\fixture",kib:null,sources:["HKCU/64/test"],registration_id:"hkcu/64/test"}],warnings:[]};
+        if (cmd === "uninstaller_poll") return null;
+        throw Error("unexpected " + cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0], {waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("button.row").click();
+    await p.getByRole("button",{name:"重置",exact:true}).click();
+    await p.getByRole("heading",{name:"重置向导 · Fixture",exact:true}).waitFor();
+    await p.getByText("登记安装路径：D:\\fixture",{exact:true}).waitFor();
+    assert.ok(await p.getByRole("button",{name:"选择已有备份",exact:true}).isEnabled());
+    assert.ok(await p.getByRole("button",{name:"生成原位置预览",exact:true}).isDisabled());
+    await p.getByRole("button",{name:"返回应用详情",exact:true}).click();
+    await p.getByRole("button",{name:"卸载",exact:true}).click();
+    await p.getByRole("heading",{name:"卸载向导 · Fixture",exact:true}).waitFor();
+    await p.getByRole("button",{name:"选择卸载器 EXE",exact:true}).waitFor();
+    await p.waitForFunction(()=>document.querySelector("main")?.textContent?.includes("尚无启动记录")&&!Array.from(document.querySelectorAll("button")).find(b=>b.textContent?.trim()==="选择卸载器 EXE")?.disabled);
+    assert.ok(await p.getByRole("button",{name:"确认启动卸载器",exact:true}).isDisabled());
+    assert.ok(await p.getByRole("button",{name:"选择卸载器 EXE",exact:true}).isEnabled());
+    assert.deepEqual((await p.evaluate(()=>window.__workflowCalls)).map(c=>c.cmd),["inventory","uninstaller_poll"]);
+    await p.locator("aside").getByRole("button",{name:"快照与还原",exact:true}).click();
+    assert.equal(await p.getByRole("heading",{name:/重置向导/}).count(),0);
+  } finally { await p.close(); }
+});
+
+test("detail workflow guides are browsable in demo while native actions remain disabled", async () => {
+  const p=await pageFor();
+  try {
+    await p.locator("button.row").first().click();
+    await p.getByRole("button",{name:"重置",exact:true}).click();
+    await p.getByRole("heading",{name:/重置向导/}).waitFor();
+    assert.ok(await p.getByRole("button",{name:"选择已有备份",exact:true}).isDisabled());
+    await p.getByRole("button",{name:"返回应用详情",exact:true}).click();
+    await p.getByRole("button",{name:"卸载",exact:true}).click();
+    await p.getByRole("heading",{name:/卸载向导/}).waitFor();
+    assert.ok(await p.getByRole("button",{name:"选择卸载器 EXE",exact:true}).isDisabled());
+  } finally {await p.close();}
+});

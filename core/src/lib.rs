@@ -1,0 +1,85 @@
+pub mod inventory;
+pub mod storage;
+#[cfg(windows)]
+pub mod windows;
+
+use serde::{Deserialize, Serialize};
+#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
+pub enum Ownership {
+    Exclusive,
+    Shared,
+    UserData,
+    Unknown,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
+pub enum Kind {
+    File,
+    Config,
+    Cache,
+    Registry,
+    Service,
+    Task,
+    Runtime,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
+pub struct Resource {
+    pub kind: Kind,
+    pub original: String,
+    pub actual: Option<String>,
+    pub ownership: Ownership,
+    pub bytes: Option<u64>,
+}
+pub mod monitor {
+    use super::Resource;
+    pub trait Observer {
+        fn changes(&mut self) -> Result<Vec<Resource>, String>;
+    }
+}
+pub mod snapshot {
+    use super::*;
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    pub struct Manifest {
+        pub app_id: String,
+        pub captured_unix: i64,
+        pub resources: Vec<Resource>,
+    }
+    #[derive(Debug, Serialize)]
+    pub struct Preview {
+        pub candidates: usize,
+        pub protected: usize,
+        pub known_bytes: u128,
+        pub unknown_sizes: usize,
+    }
+    pub fn preview(items: &[Resource]) -> Preview {
+        let candidates = items
+            .iter()
+            .filter(|r| r.ownership == Ownership::Exclusive)
+            .count();
+        Preview {
+            candidates,
+            protected: items.len() - candidates,
+            known_bytes: items.iter().filter_map(|r| r.bytes.map(u128::from)).sum(),
+            unknown_sizes: items.iter().filter(|r| r.bytes.is_none()).count(),
+        }
+    }
+}
+pub mod migration {
+    #[derive(Debug)]
+    pub struct Proposal {
+        pub original: String,
+        pub destination: String,
+    }
+    pub const REQUIREMENTS: &[&str] = &[
+        "本地 NTFS 卷",
+        "检查进程占用与重解析点",
+        "校验副本与迁回方案",
+    ];
+}
+pub mod uninstaller {
+    use super::*;
+    pub fn review_candidates(items: &[Resource]) -> impl Iterator<Item = &Resource> {
+        items
+            .iter()
+            .filter(|item| item.ownership == Ownership::Exclusive)
+    }
+}

@@ -1,0 +1,26 @@
+{
+  "productName": "AppNest",
+  "version": "0.1.0",
+  "identifier": "com.tsingstar.appnest",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "AppNest",
+        "width": 1160,
+        "height": 760,
+        "minWidth": 900,
+        "minHeight": 590
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}

@@ -1,0 +1,323 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import {
+  Boxes,
+  LayoutGrid,
+  Download,
+  Folder,
+  ArrowRightLeft,
+  History,
+  Trash2,
+  Settings,
+  BookOpen,
+  ChevronRight,
+  ChevronLeft,
+  Search,
+  ShieldCheck,
+  Camera,
+  RefreshCw,
+} from "lucide-vue-next";
+import { demo, load, resources, size, type Report, type App } from "./model";
+const data = ref<Report>({ apps: [], warnings: [] }),
+  busy = ref(false),
+  failed = ref(false),
+  current = ref<App>(),
+  query = ref(""),
+  sort = ref("默认排序"),
+  scope = ref("全部来源"),
+  tab = ref("资源清单"),
+  owner = ref("全部归属");
+const sections = ["资源清单", "运行依赖", "快照预览", "迁移与迁回"];
+async function refresh() {
+  busy.value = true;
+  failed.value = false;
+  try {
+    data.value = await load();
+  } catch (e) {
+    failed.value = true;
+    data.value = { apps: [], warnings: [String(e)] };
+  } finally {
+    busy.value = false;
+  }
+}
+refresh();
+function open(a?: App) {
+  current.value = a;
+  tab.value = sections[0];
+  owner.value = "全部归属";
+}
+const list = computed(() => {
+  const arr = data.value.apps.filter(
+    (a) =>
+      [a.name, a.publisher, a.location]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.value.trim().toLowerCase()) &&
+      (scope.value === "全部来源" ||
+        a.sources.some((s) => s.startsWith(scope.value))),
+  );
+  if (sort.value === "占用优先")
+    arr.sort((a, b) => (b.kib ?? -1) - (a.kib ?? -1));
+  if (sort.value === "名称排序")
+    arr.sort((a, b) => a.name.localeCompare(b.name));
+  return arr;
+});
+const rows = computed(() => (current.value ? resources(current.value) : []));
+const visible = computed(() =>
+  rows.value.filter((r) =>
+    tab.value === "运行依赖"
+      ? r.name === "运行依赖"
+      : owner.value === "全部归属" || r.owner === owner.value,
+  ),
+);
+const known = computed(() => data.value.apps.filter((a) => a.kib != null));
+const total = computed(() => known.value.reduce((n, a) => n + (a.kib ?? 0), 0));
+const protectedCount = computed(
+  () => rows.value.filter((r) => r.owner !== "专属资源").length,
+);
+const nav = [
+  ["托管安装", Download],
+  ["资源追踪", Folder],
+  ["数据迁移", ArrowRightLeft],
+  ["快照与还原", History],
+  ["卸载与回收站", Trash2],
+  ["操作日志", BookOpen],
+  ["偏好设置", Settings],
+] as const;
+function hue(s: string) {
+  return ([...s].reduce((n, c) => n + c.charCodeAt(0), 0) * 47) % 360;
+}
+</script>
+<template>
+  <aside>
+    <header>
+      <Boxes class="logo" :size="30" />
+      <div><b>AppNest</b><small>应用资源管理器</small></div>
+    </header>
+    <small>资源管理</small>
+    <button class="active" @click="open()"><LayoutGrid />全部应用</button>
+    <template v-for="[label, icon] in nav" :key="label"
+      ><small v-if="label === '操作日志'">系统</small
+      ><button disabled title="基础版暂未开放">
+        <component :is="icon" />{{ label }}
+      </button></template
+    >
+    <footer><ShieldCheck />只读模式 · v0.1</footer>
+  </aside>
+  <main>
+    <div class="mode">
+      {{ demo ? "演示数据 · 未读取本机" : "Windows 卸载注册表 · 只读" }}
+    </div>
+    <template v-if="!current">
+      <header>
+        <h1>全部应用</h1>
+        <button :disabled="busy" @click="refresh"><RefreshCw />刷新列表</button
+        ><button class="blue" disabled>＋ 托管安装</button>
+      </header>
+      <p>查看已登记的桌面应用及其资源线索</p>
+      <details v-if="data.warnings.length" open class="warning">
+        <summary>
+          {{
+            failed || !data.apps.length
+              ? "查询失败或结果不完整"
+              : "部分查询失败"
+          }}
+          · {{ data.warnings.length }} 条提示
+        </summary>
+        <div v-for="w in data.warnings">{{ w }}</div>
+      </details>
+      <section v-if="!failed && !busy">
+        <b>应用与存储概览</b>
+        <div class="stats">
+          <div
+            v-for="[n, label] in [
+              [data.apps.length, '已识别应用'],
+              [known.length ? size(total) : '未知', '已知估算合计'],
+              [data.apps.length - known.length, '占用未知'],
+              [data.apps.filter((a) => a.location).length, '登记安装路径'],
+            ]"
+          >
+            <strong>{{ n }}</strong
+            ><small>{{ label }}</small>
+          </div>
+        </div>
+        <div class="bar">
+          <i
+            :style="{
+              width: (100 * known.length) / (data.apps.length || 1) + '%',
+            }"
+          />
+        </div>
+        <small
+          >提供估算大小的应用 {{ known.length }} / {{ data.apps.length }} ·
+          不代表磁盘实测值</small
+        >
+      </section>
+      <header>
+        <b>应用列表　{{ list.length }}</b
+        ><label
+          ><Search /><input
+            v-model="query"
+            placeholder="搜索应用、发布者或路径"
+        /></label>
+        <select v-model="scope">
+          <option>全部来源</option>
+          <option>HKLM</option>
+          <option>HKCU</option>
+        </select>
+        <select v-model="sort">
+          <option>默认排序</option>
+          <option>名称排序</option>
+          <option>占用优先</option>
+        </select>
+      </header>
+      <section class="table">
+        <div class="row head">
+          <span>应用名称</span><span>估算占用</span><span>登记路径</span
+          ><span>状态</span>
+        </div>
+        <button class="row" v-for="a in list" @click="open(a)">
+          <header>
+            <em :style="{ background: 'hsl(' + hue(a.name) + ' 60% 43%)' }">{{
+              a.name[0]
+            }}</em>
+            <div>
+              <b>{{ a.name }}</b
+              ><small
+                >{{ a.publisher || "未知发布者" }} ·
+                {{ a.version || "未知版本" }}</small
+              >
+            </div>
+          </header>
+          <span>{{ size(a.kib) }}</span
+          ><span :title="a.location">{{ a.location || "未知" }}</span
+          ><span
+            ><mark>{{ demo ? "演示" : "未托管" }}</mark></span
+          ><ChevronRight />
+        </button>
+        <p v-if="!list.length">
+          {{
+            busy
+              ? "正在查询…"
+              : failed
+                ? "无法读取清单，请重试"
+                : data.apps.length
+                  ? "没有匹配的应用"
+                  : "未读取到应用"
+          }}
+        </p>
+      </section>
+    </template>
+    <template v-else>
+      <button class="back" @click="open()"><ChevronLeft />全部应用</button>
+      <header>
+        <em :style="{ background: 'hsl(' + hue(current.name) + ' 60% 43%)' }">{{
+          current.name[0]
+        }}</em>
+        <div class="grow">
+          <h1>{{ current.name }}</h1>
+          <small
+            >{{ current.publisher }} · {{ current.version }} ·
+            {{ current.sources.join("，") }}</small
+          >
+        </div>
+        <button disabled>重置</button><button disabled>卸载</button>
+      </header>
+      <div class="cards">
+        <section>
+          <b>估算占用</b><strong>{{ size(current.kib) }}</strong>
+          <div class="bar">
+            <i
+              v-for="r in rows"
+              :style="{
+                width: (100 * (r.kib ?? 0)) / (current.kib || 1) + '%',
+              }"
+            />
+          </div>
+          <small>{{
+            demo ? "程序文件 · 缓存 · 配置与工作区" : "登记值 · 尚未扫描目录"
+          }}</small>
+        </section>
+        <section>
+          <b>应用快照</b>
+          <p>尚无初始快照</p>
+          <button @click="tab = '快照预览'"><Camera />查看快照预览</button>
+        </section>
+      </div>
+      <nav>
+        <button
+          v-for="s in sections"
+          :class="{ chosen: s === tab }"
+          @click="tab = s"
+        >
+          {{ s }}
+        </button>
+      </nav>
+      <section v-if="tab === '快照预览'">
+        <h2>初始快照预览</h2>
+        <p>
+          清单共 {{ rows.length }} 项，专属候选
+          {{ rows.length - protectedCount }} 项，默认保护
+          {{ protectedCount }} 项。
+        </p>
+        <p>仅预览元数据，未创建备份，无法用于还原。</p>
+        <button disabled>创建快照</button>
+      </section>
+      <section v-else-if="tab === '迁移与迁回'">
+        <h2>Junction 迁移与迁回</h2>
+        <p>登记路径　{{ current.location || "未知" }}</p>
+        <p>
+          需先核验本地 NTFS 卷、进程占用、目录链接和副本完整性。当前未执行检查。
+        </p>
+        <button disabled>开始迁移</button> <button disabled>迁回</button>
+      </section>
+      <template v-else>
+        <header>
+          <b>{{ tab }}　{{ visible.length }}</b
+          ><select v-if="tab === '资源清单'" v-model="owner">
+            <option
+              v-for="o in [
+                '全部归属',
+                '专属资源',
+                '共享资源',
+                '用户数据',
+                '不确定',
+              ]"
+            >
+              {{ o }}
+            </option>
+          </select>
+        </header>
+        <section class="table">
+          <div class="resource head">
+            <span>资源 / 原始路径</span><span>占用</span><span>实际路径</span
+            ><span>归属</span><span>策略</span>
+          </div>
+          <div class="resource" v-for="r in visible">
+            <div>
+              <b>{{ r.name }}</b
+              ><small>{{ r.original }}</small>
+            </div>
+            <span>{{ size(r.kib) }}</span
+            ><span>{{ r.actual || "未核验" }}</span
+            ><span
+              ><mark
+                :class="{
+                  green: r.owner === '专属资源',
+                  amber: r.owner === '用户数据',
+                }"
+                >{{ r.owner }}</mark
+              ></span
+            ><span>{{ r.owner === "专属资源" ? "待复核" : "保护" }}</span>
+          </div>
+          <p v-if="!visible.length">
+            {{ tab === "运行依赖" ? "尚未检测运行依赖" : "此分类暂无资源" }}
+          </p>
+        </section>
+        <p>
+          共享资源、用户数据和不确定项默认受保护。登记信息无法证明独占归属。
+        </p>
+      </template></template
+    >
+  </main>
+</template>

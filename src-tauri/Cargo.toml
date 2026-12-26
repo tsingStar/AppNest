@@ -1,0 +1,12 @@
+[package]
+name="appnest"
+version="0.1.0"
+edition="2021"
+[target.'cfg(windows)'.dependencies]
+appnest-core={path="../core"}
+tauri="2"
+[target.'cfg(windows)'.build-dependencies]
+tauri-build="2"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

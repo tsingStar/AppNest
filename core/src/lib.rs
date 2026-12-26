@@ -28,6 +28,8 @@ pub mod windows;
 #[cfg(windows)]
 pub mod registered_uninstaller;
 #[cfg(windows)]
+pub mod process_probe;
+#[cfg(windows)]
 pub mod residual_cleanup;
 
 use serde::{Deserialize, Serialize};

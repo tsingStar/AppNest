@@ -323,3 +323,10 @@ export async function residualApply(indices:number[]):Promise<[number,string]|nu
   if(demo)throw new Error("演示模式不能隔离残留文件");
   return invoke<[number,string]|null>("uninstaller_residual_apply",{indices});
 }
+
+
+export type ApplicationProcessProbe={supported:boolean;root_display:string;matches:{pid:number;parent_pid:number;image:string}[];matched_total:number;scanned:number;unavailable:number;truncated:boolean;reason:string|null};
+export async function probeAppRuntime(registrationId:string):Promise<ApplicationProcessProbe>{
+  if(demo)throw new Error("演示模式不读取运行进程");
+  return invoke<ApplicationProcessProbe>("app_runtime_probe",{registrationId});
+}

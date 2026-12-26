@@ -211,6 +211,7 @@ pub async fn uninstaller_launch_selected(app:AppHandle)->Result<UninstallStatus,
             // Re-read exact registrations and fingerprint after the native
             // confirmation; changed/reused registration or executable fails closed.
             if windows::registered_uninstaller(&r.registration_id)?!=*r{return Err("登记卸载器或应用身份发生变化，请重新识别".into());}
+            appnest_core::process_probe::guard_known_running(&r.location)?;
             let registered=RegisteredUninstallApp{registration_id:r.registration_id.clone(),app_name:r.app_name.clone(),version:r.version.clone(),publisher:Some(r.publisher.clone()),location:Some(r.location.clone()),msi_product_code:r.msi_product_code.clone(),sources:r.sources.clone()};
             store.prepare_registered_uninstaller_launch(&id,display,candidate.bytes(),&hash,requested,registered).map_err(|e|e.to_string())?;
         }else{
@@ -286,6 +287,7 @@ fn normalized_location(s:&str)->Option<PathBuf>{
 }
 fn guard_residual_scope(store:&Store,operation_id:&str,baseline:&AppContentBaseline)->Result<(),String>{
     require_old_registration_absent(store,operation_id)?;
+    appnest_core::process_probe::guard_known_running(&baseline.location)?;
     let root=normalized_location(&baseline.root_display).ok_or("无效残留根目录")?;
     let report=windows::scan();
     for app in report.apps{

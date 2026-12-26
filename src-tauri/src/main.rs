@@ -21,6 +21,16 @@ async fn inventory() -> Result<appnest_core::inventory::Report, String> {
         .map_err(|e| e.to_string())
 }
 #[cfg(windows)]
+#[tauri::command]
+async fn app_runtime_probe(registration_id:String)->Result<appnest_core::process_probe::ProcessProbe,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let id=canonical_registration_id(&registration_id)?;
+        let report=appnest_core::windows::scan();
+        let selected=report.app_by_registration_id(&id).map_err(|e|e.to_string())?;
+        appnest_core::process_probe::probe_application(&selected.location)
+    }).await.map_err(|e|e.to_string())?
+}
+#[cfg(windows)]
 fn database_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
     app.path()
@@ -134,6 +144,7 @@ fn main() {
         .manage(managed_ui::ManagedSuggestionState::default())
         .invoke_handler(tauri::generate_handler![
             inventory,
+            app_runtime_probe,
             registration_snapshot_capture,
             registration_snapshot_history,
             install_observation::observation_choose_root,

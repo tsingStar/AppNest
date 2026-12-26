@@ -24,6 +24,8 @@ import {
   size,
   captureSnapshot,
   snapshotHistory,
+  probeAppRuntime,
+  type ApplicationProcessProbe,
   type Report,
   type App,
   type SnapshotRow,
@@ -93,6 +95,17 @@ async function capture() {
 }
 function localDate(at: number) {
   return new Date(at * 1000).toLocaleString();
+}
+const runtimeProbe=ref<ApplicationProcessProbe|null>(null),runtimeBusy=ref(false),runtimeError=ref("");
+let runtimeEpoch=0;
+watch(current,()=>{runtimeEpoch++;runtimeProbe.value=null;runtimeBusy.value=false;runtimeError.value="";});
+async function checkRuntime(){
+  const a=current.value,epoch=runtimeEpoch;
+  if(!a?.registration_id||demo||runtimeBusy.value)return;
+  tab.value="运行依赖";runtimeProbe.value=null;runtimeBusy.value=true;runtimeError.value="";
+  try{const r=await probeAppRuntime(a.registration_id);if(epoch===runtimeEpoch&&current.value===a)runtimeProbe.value=r;}
+  catch(e){if(epoch===runtimeEpoch)runtimeError.value=String(e);}
+  finally{if(epoch===runtimeEpoch)runtimeBusy.value=false;}
 }
 const managedRegistrationId=ref<string|null>(null);
 const workflowApp=ref<App>();
@@ -346,6 +359,7 @@ function hue(s: string) {
             {{ current.sources.join("，") }}</small
           >
         </div>
+        <button :disabled="demo||runtimeBusy||!current.registration_id" @click="checkRuntime">检查运行状态</button>
         <button @click="openBackup(current)">重置</button><button @click="openQuarantine(current)">卸载</button>
       </header>
       <div class="cards">
@@ -430,6 +444,22 @@ function hue(s: string) {
         <button class="blue" @click="openMigration">打开迁移管理</button>
       </section>
       <template v-else>
+        <section v-if="tab === '运行依赖'">
+          <header><h2>应用运行状态</h2><button :disabled="demo||runtimeBusy||!current.registration_id" @click="checkRuntime">检查应用运行进程</button></header>
+          <p>只读检查当前登记安装目录内的进程镜像路径，不读取命令行、不会结束进程。检测到进程时，受控重置与卸载会要求先关闭应用。</p>
+          <p v-if="demo">演示模式不读取本机进程。</p>
+          <p v-if="runtimeBusy">正在检查…</p>
+          <p v-if="runtimeError" class="warning">{{runtimeError}}</p>
+          <div v-if="runtimeProbe">
+            <p v-if="!runtimeProbe.supported">{{runtimeProbe.reason}}</p>
+            <template v-else>
+              <p v-if="runtimeProbe.matched_total" class="warning">发现 {{runtimeProbe.matched_total}} 个安装路径范围内的运行进程，请关闭相关程序再操作。</p>
+              <p v-else>未发现可核验的路径匹配进程；不代表所有子进程或服务已经停止。</p>
+              <p>检查 {{runtimeProbe.scanned}} 项 · 路径不可读 {{runtimeProbe.unavailable}} · {{runtimeProbe.truncated?"达到扫描上限":"扫描已结束"}}</p>
+              <p v-for="p in runtimeProbe.matches" :key="p.pid">PID {{p.pid}} · 父PID线索 {{p.parent_pid}}<br/>{{p.image}}</p>
+            </template>
+          </div>
+        </section>
         <header>
           <b>{{ tab }}　{{ visible.length }}</b
           ><select v-if="tab === '资源清单'" v-model="owner">

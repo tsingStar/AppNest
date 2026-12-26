@@ -70,7 +70,13 @@ fn check_bound_baseline(app:&AppHandle,selection:&Selection)->Result<(),String>{
     }
     Ok(())
 }
-#[tauri::command]
+fn check_bound_operation(app:&AppHandle,selection:&Selection)->Result<(),String>{
+    check_bound_baseline(app,selection)?;
+    if let Some(record)=selection.bound_baseline.as_ref(){
+        appnest_core::process_probe::guard_known_running(&record.location)?;
+    }
+    Ok(())
+}#[tauri::command]
 pub async fn app_baseline_history(app:AppHandle,registration_id:String)->Result<Vec<AppContentBaseline>,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let id=super::canonical_registration_id(&registration_id)?;
@@ -112,6 +118,7 @@ pub async fn app_baseline_capture(app:AppHandle,registration_id:String,root_id:S
         if current.name!=registered.name||current.publisher!=registered.publisher||current.version!=registered.version||current.location!=registered.location||current.sources!=registered.sources{
             return Err("应用登记在确认期间改变，请重新开始".into());
         }
+        appnest_core::process_probe::guard_known_running(&current.location)?;
         store.capture_app_baseline(&after,&id,&root_id,&source,&vault,&capture,at).map(Some).map_err(|e|e.to_string())
     }).await.map_err(|e|e.to_string())?
 }
@@ -283,7 +290,7 @@ pub async fn backup_restore_missing(app:AppHandle)->Result<(usize,String),String
             count,capture.display(),target.display(),audit.display()))
             .title("AppNest 缺失文件恢复").buttons(MessageDialogButtons::OkCancel).blocking_show();
         if !confirmed{return Err("用户取消恢复，请重新生成预览".into());}
-        check_bound_baseline(&app,&selection)?;
+        check_bound_operation(&app,&selection)?;
         restore_missing(vault,id,target,&operation,at,&expected,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
             .map(|(count,path)|(count,path.display().to_string()))
     }).await.map_err(|e|e.to_string())?
@@ -306,7 +313,7 @@ pub async fn backup_prepare_conflicts(app:AppHandle)->Result<(usize,String),Stri
             "准备 {} 个同路径内容冲突：在目标中新建审计目录，分别保存并校验当前原件及备份版本。此阶段不会替换、移动或删除目标文件。不处理大小写别名/路径冲突/未知额外文件。请先关闭相关应用。\n\n备份：{}\n目标：{}\n确认准备替换？",eligible.len(),capture.display(),target.display()))
             .title("AppNest 冲突文件双份备份").buttons(MessageDialogButtons::OkCancel).blocking_show();
         if !confirmed{return Err("用户取消准备，请重新生成预览".into());}
-        check_bound_baseline(&app,&selection)?;
+        check_bound_operation(&app,&selection)?;
         let prepared=prepare_conflicts(vault,id,target,&operation,at,&expected,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)?;
         let summary=(prepared.count(),prepared.audit_directory().display().to_string());
         selection.prepared=Some(prepared);
@@ -326,7 +333,7 @@ pub async fn backup_commit_conflicts(app:AppHandle)->Result<(usize,String),Strin
             prepared.count(),prepared.target_directory().display(),audit))
             .title("AppNest 确认受控冲突替换").buttons(MessageDialogButtons::OkCancel).blocking_show();
         if !confirmed{return Err(format!("用户取消替换，已准备备份仍保留：{audit}；如需操作请重新预览和准备"));}
-        check_bound_baseline(&app,&selection)?;
+        check_bound_operation(&app,&selection)?;
         commit_prepared_conflicts(prepared,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
             .map(|(n,p)|(n,p.display().to_string()))
     }).await.map_err(|e|e.to_string())?
@@ -352,6 +359,6 @@ pub async fn backup_reset_bound(app:AppHandle)->Result<ResetOutcome,String>{
         let msg=format!("统一恢复已核验基线中的 {} 个缺失文件和 {} 个精确内容冲突；{} 个预览额外文件保持不动。将复核应用身份、原目录和备份摘要，先恢复缺失，再双份备份并安全替换冲突；不永久删除、不执行程序。若中途失败会保留已执行步骤及审计，不是原子全量出厂重置。请先关闭应用。\n\n基线：{}\n原位置：{}\n\n{}\n\n确认恢复上述文件？",plan.missing.len(),plan.conflicts.len(),plan.protected_extra,capture.display(),target.display(),list);
         if msg.encode_utf16().count()>3600{return Err("确认清单过长，请分批处理".into());}
         if !app.dialog().message(msg).title("AppNest 确认应用基线统一恢复").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Err("用户取消恢复，请重新生成预览".into());}
-        apply_reset(vault,id,target,&operation,at,&expected,||check_bound_baseline(&app,&selection))
+        apply_reset(vault,id,target,&operation,at,&expected,||check_bound_operation(&app,&selection))
     }).await.map_err(|e|e.to_string())?
 }

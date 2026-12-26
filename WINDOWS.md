@@ -69,3 +69,8 @@ Windows 真实原生对话框、真实跨卷迁移/释放、真实应用安装�
 115 项 Windows 原生核心串行及 30 项模拟 UI 测试全部通过；Windows MSVC cargo check、Vue/Vite build、实际 NSIS x64 release、离线 self-check 与隐藏原生 WebView2 demo入口 smoke 均通过。新增正规 MSI GUID、标准命令格式、严格已安装产品身份及用户/机器上下文的纯逻辑测试和产品代码审计/3010保护模拟。未查询或卸载真实用户的 MSI 产品；实际 Windows Installer 业务流程仍待隔离 VM。
 安装包 AppNest_0.1.3_x64-setup.exe（3441041 字节，未签名）SHA256 2DA6C59940B7565405720EA27509EF87A6D414890351E87386124A59C7293ED4；appnest.exe SHA256 0F7A2880A9318D02CA5BE5546BE77CA33C7DC4BC235AC7347A9F02D4221FA0CF。D盘构建与缓存，C盘约8.93GiB剩余。
 新的隔离验收包包括唯一合成登记脚本（仅语法解析和纯正则校验通过，未在宿主执行）、前述安全夹具和两卷完整流程。真实软件安装卸载、原生业务对话框、MSI产品及跨卷仍需隔离验收。
+
+
+## 应用运行态前置保护
+
+117 项 Windows 原生核心串行、31 项模拟 UI、Windows MSVC cargo check 和 Vue/Vite build 通过。新增2项真实 Windows 测试：纯本地路径组件范围比较，以及在专用 D 盘临时目录编译并隐藏启动自有短生命周期睡眠进程，原生查询检测该已知PID并拒绝运行状态下的受控操作；仅结束并等待该测试自身的子进程。未结束或操作真实用户程序。只返回匹配的进程镜像和不可读取总量，负面结果不证明全部应用、子进程或服务停止；不声称全系统因果追踪。

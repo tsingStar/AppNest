@@ -35,6 +35,11 @@ npm run tauri dev
 
 桌面命令自动启动 Vite，保持 1420 端口空闲。浏览器仅演示：`npm run dev`，访问 http://localhost:1420 。非 Windows 仅支持前端演示及可移植核心测试。
 
+## 检查应用运行状态
+
+应用详情点击“检查运行状态”，只读查询当前登记安装位置内的进程镜像路径。显示可核验匹配的 PID、父 PID 线索、路径及不可访问数量，不读取命令行，不持久化其他进程，不自动结束进程。路径范围内已检测到运行进程时，受控应用基线阶段、位置恢复、登记卸载与关联残留隔离拒绝操作，请先自行关闭软件。无路径匹配或位置缺失/不可访问不代表全部子进程和服务已停止，原生确认仍必须进行。
+
+Windows API：[Toolhelp 进程快照](https://learn.microsoft.com/en-us/windows/win32/api/tlhelp32/nf-tlhelp32-createtoolhelp32snapshot)、[进程镜像路径](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-queryfullprocessimagenamew)。
 ## 应用内容基线与重置
 
 先在应用详情中“管理关联目录”核对应用并关联明确的非共享目录。点击“重置”，选择该目录并建立应用内容基线，指定独立非系统盘备份库。软件首次安装完成、首次使用前创建的基线才可能保留初始文件内容；已有应用只能从当前状态建立基线，不能补造此前数据。元数据观察不等于内容备份。

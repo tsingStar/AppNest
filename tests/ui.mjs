@@ -1051,3 +1051,28 @@ test("MSI registered selection displays product code, invokes only fixed backend
     assert.deepEqual(calls.find(c=>c.cmd==="uninstaller_launch_selected").args??{},{});
   }finally{await p.close();}
 });
+
+
+test("application runtime probe is explicit, path-scoped and never sends process commands",async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  try{
+    await p.addInitScript(()=>{
+      window.isTauri=true;window.__runtimeCalls=[];
+      window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        window.__runtimeCalls.push({cmd,args});
+        if(cmd==="inventory")return{apps:[{name:"Fixture",publisher:"Vendor",version:"1",location:"D:\\fixture",kib:null,sources:["HKCU/64/fixture"],registration_id:"hkcu/64/fixture"}],warnings:[]};
+        if(cmd==="app_runtime_probe")return{supported:true,root_display:"D:\\fixture",matches:[{pid:123,parent_pid:99,image:"D:\\fixture\\worker.exe"}],matched_total:1,scanned:100,unavailable:9,truncated:false,reason:null};
+        throw Error("unexpected "+cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("button.row").click();
+    assert.deepEqual((await p.evaluate(()=>window.__runtimeCalls)).map(c=>c.cmd),["inventory"]);
+    await p.getByRole("button",{name:"检查运行状态",exact:true}).click();
+    await p.getByText(/发现 1 个安装路径范围内的运行进程/).waitFor();
+    await p.getByText(/PID 123/).waitFor();
+    const calls=await p.evaluate(()=>window.__runtimeCalls);
+    assert.deepEqual(calls.find(c=>c.cmd==="app_runtime_probe").args,{registrationId:"hkcu/64/fixture"});
+    assert.ok(calls.every(c=>!c.cmd.includes("kill")&&!c.cmd.includes("terminate")));
+  }finally{await p.close();}
+});

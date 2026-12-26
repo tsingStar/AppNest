@@ -1,4 +1,5 @@
 pub mod inventory;
+pub mod monitor;
 pub mod storage;
 #[cfg(windows)]
 pub mod windows;
@@ -28,12 +29,6 @@ pub struct Resource {
     pub actual: Option<String>,
     pub ownership: Ownership,
     pub bytes: Option<u64>,
-}
-pub mod monitor {
-    use super::Resource;
-    pub trait Observer {
-        fn changes(&mut self) -> Result<Vec<Resource>, String>;
-    }
 }
 pub mod snapshot {
     use super::*;

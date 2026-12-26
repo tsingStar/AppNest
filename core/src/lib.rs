@@ -1,3 +1,5 @@
+pub mod restore_plan;
+pub mod current_content;
 pub mod backup_restore;
 mod backup_capacity;
 pub mod backup_verify;

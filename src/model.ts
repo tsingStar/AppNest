@@ -346,3 +346,8 @@ export async function forgetRuntimeWatch(sessionId:string):Promise<boolean>{
   if(demo)throw new Error("演示模式不能删除观察历史");
   return invoke<boolean>("managed_runtime_forget",{sessionId});
 }
+
+export async function finalizeInterruptedRuntimeWatch(sessionId:string):Promise<boolean>{
+  if(demo)throw new Error("演示模式不能结案观察历史");
+  return invoke<boolean>("managed_runtime_finalize_interrupted",{sessionId});
+}

@@ -250,3 +250,23 @@ pub async fn managed_runtime_forget(app:AppHandle,session_id:String)->Result<boo
         store.forget_runtime_watch(&session_id).map_err(|e|e.to_string())
     }).await.map_err(|e|e.to_string())?
 }
+
+#[tauri::command]
+pub async fn managed_runtime_finalize_interrupted(app:AppHandle,session_id:String)->Result<bool,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<ManagedRuntimeState>();
+        let worker=state.0.lock().map_err(|_|"runtime state unavailable")?;
+        if worker.as_ref().is_some_and(|w|!w.finished.load(AtomicOrdering::Acquire)){
+            return Err("先结束当前自动观察，再处理历史记录".into());
+        }
+        let _lease=WatchLease::acquire()?;
+        let mut store=open_store(&app,false)?.ok_or("没有观察历史")?;
+        let row=store.runtime_watch_history().map_err(|e|e.to_string())?.into_iter().find(|r|r.session_id==session_id).ok_or("观察记录不存在")?;
+        if row.status!=RuntimeWatchStatus::Running||watch_clock()?<row.deadline_unix.checked_add(60).ok_or("观察时间无效")?{
+            return Err("仅可结案截止时间超过60秒且未确认完成的历史观察".into());
+        }
+        if !app.dialog().message(format!("将这条已过期观察标记为异常结束，保留最后有效记录。不恢复采样，不删除任何文件或观察历史。\n\n应用：{}\n目录：{}\n观察：{}\n\n确认结案？",row.app_name,row.root_display,row.session_id)).title("AppNest 中断观察结案").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Ok(false);}
+        store.finalize_expired_runtime_watch(&session_id,watch_clock()?).map_err(|e|e.to_string())?;
+        Ok(true)
+    }).await.map_err(|e|e.to_string())?
+}

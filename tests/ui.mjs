@@ -1123,3 +1123,43 @@ test("managed automatic runtime observation has explicit start, persistent histo
     assert.deepEqual((await p.evaluate(()=>window.__runtimeWatchCalls)).find(c=>c.cmd==="managed_runtime_forget").args,{sessionId:"watch-1"});
   }finally{await p.close();}
 });
+
+
+test("expired interrupted watch requires explicit native finalization and preserves history",async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  try{
+    await p.addInitScript(()=>{
+      window.isTauri=true;window.__interruptedCalls=[];
+      const zero={created:0,changed:0,missing:0};
+      let cancelled=true;
+      let session={session_id:"watch-crash",registration_id:"hkcu/64/fixture",root_id:"root-1",app_name:"Fixture",root_display:"D:\\fixture",started_unix:1700000000,deadline_unix:1700000900,last_unix:1700000010,finished_unix:null,scans:2,files:1,bytes:20,baseline:{created:1,changed:0,missing:0},previous:zero,examples:[],status:"running",reason:null};
+      window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        window.__interruptedCalls.push({cmd,args});
+        if(cmd==="inventory")return{apps:[],warnings:[]};
+        if(cmd==="managed_list")return[];
+        if(cmd==="managed_runtime_status")return{active_id:null,stopping:false,history:[session]};
+        if(cmd==="managed_runtime_finalize_interrupted"){
+          if(cancelled){cancelled=false;return false;}
+          session={...session,status:"failed",finished_unix:1700001000,reason:"中断，保留最后记录"};return true;
+        }
+        throw Error("unexpected "+cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"资源追踪",exact:true}).click();
+    const finalize=p.getByRole("button",{name:"结案已过期的中断观察（保留记录）",exact:true});
+    await finalize.waitFor();
+    assert.equal(await p.getByRole("button",{name:"删除本次观察历史",exact:true}).count(),0);
+    assert.equal((await p.evaluate(()=>window.__interruptedCalls)).filter(c=>c.cmd==="managed_runtime_finalize_interrupted").length,0);
+    await finalize.click();
+    await finalize.waitFor();
+    assert.equal(await p.getByRole("button",{name:"删除本次观察历史",exact:true}).count(),0);
+    await finalize.click();
+    await p.getByText(/异常停止 · 2 次/).waitFor();
+    await p.getByText(/相对此次起点：新增 1/).waitFor();
+    assert.ok(await p.getByRole("button",{name:"删除本次观察历史",exact:true}).isVisible());
+    const calls=await p.evaluate(()=>window.__interruptedCalls);
+    assert.deepEqual(calls.filter(c=>c.cmd==="managed_runtime_finalize_interrupted").map(c=>c.args),[{sessionId:"watch-crash"},{sessionId:"watch-crash"}]);
+    assert.equal(calls.filter(c=>c.cmd==="managed_runtime_forget").length,0);
+  }finally{await p.close();}
+});

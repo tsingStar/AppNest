@@ -206,6 +206,7 @@ fn main() {
             managed_ui::managed_runtime_status,
             managed_ui::managed_runtime_stop,
             managed_ui::managed_runtime_forget,
+            managed_ui::managed_runtime_finalize_interrupted,
             managed_ui::managed_list,
             managed_ui::managed_attach,
             managed_ui::managed_scan,

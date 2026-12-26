@@ -51,6 +51,59 @@ fn runtime_watch_rejects_identity_changes_shared_roots_recreation_and_deadline()
 }
 
 #[test]
+fn expired_runtime_watch_finalization_waits_for_grace_period_and_happens_once(){
+    let t=tempfile::tempdir().unwrap();let root=t.path().join("root");fs::create_dir(&root).unwrap();
+    fs::write(root.join("initial"),b"initial").unwrap();
+    let r=report();let mut s=Store::open_path(t.path().join("app.sqlite")).unwrap();
+    s.attach_managed_root(&r,"hkcu/64/fixture","root",&root,1).unwrap();
+    // Synthetic deadline: 10 + 60 = 70, so recovery only becomes possible at 130.
+    s.begin_runtime_watch(&r,"hkcu/64/fixture","root",&root,"expired",10,60).unwrap();
+    assert!(s.finalize_expired_runtime_watch("expired",20).is_err());
+    assert!(s.finalize_expired_runtime_watch("expired",69).is_err());
+    assert!(s.finalize_expired_runtime_watch("expired",129).is_err());
+    assert!(s.tick_runtime_watch(&r,"expired",129).is_err());
+    assert!(s.finalize_expired_runtime_watch("bad session id",130).is_err());
+    assert!(s.finalize_expired_runtime_watch("missing",130).is_err());
+    let done=s.finalize_expired_runtime_watch("expired",130).unwrap();
+    assert_eq!(done.status,RuntimeWatchStatus::Failed);
+    assert_eq!(done.finished_unix,Some(130));
+    assert!(done.reason.as_deref().is_some_and(|x|!x.trim().is_empty()));
+    assert!(s.finalize_expired_runtime_watch("expired",200).is_err());
+    assert!(s.finish_runtime_watch("expired",201,RuntimeWatchStatus::Stopped,None).is_err());
+    assert!(s.tick_runtime_watch(&r,"expired",202).is_err());
+    assert_eq!(s.runtime_watch_history().unwrap(),vec![done]);
+}
+
+#[test]
+fn expired_runtime_watch_finalization_preserves_samples_without_file_access_across_reopen(){
+    let t=tempfile::tempdir().unwrap();let root=t.path().join("root");fs::create_dir(&root).unwrap();
+    fs::write(root.join("initial"),b"initial").unwrap();
+    let r=report();let db=t.path().join("app.sqlite");let mut s=Store::open_path(&db).unwrap();
+    s.attach_managed_root(&r,"hkcu/64/fixture","root",&root,1).unwrap();
+    // Synthetic deadline: 100 + 60 = 160; graced recovery point is 220.
+    s.begin_runtime_watch(&r,"hkcu/64/fixture","root",&root,"historical",100,60).unwrap();
+    fs::write(root.join("late"),b"late evidence").unwrap();
+    let before=s.tick_runtime_watch(&r,"historical",110).unwrap();
+    assert_eq!(before.scans,2);assert_eq!(before.files,2);
+    // Removing the approved directory proves finalization reads no files: a
+    // resampling or deletion attempt would fail or change the evidence counts.
+    fs::remove_file(root.join("late")).unwrap();fs::remove_file(root.join("initial")).unwrap();fs::remove_dir(&root).unwrap();
+    let done=s.finalize_expired_runtime_watch("historical",220).unwrap();
+    assert_eq!(done.status,RuntimeWatchStatus::Failed);assert_eq!(done.finished_unix,Some(220));
+    assert_eq!(before.status,RuntimeWatchStatus::Running);assert_eq!(before.reason,None);
+    assert!(done.reason.as_deref().is_some_and(|x|!x.trim().is_empty()));
+    assert_eq!(done.scans,before.scans);assert_eq!(done.files,before.files);assert_eq!(done.bytes,before.bytes);
+    assert_eq!(done.started_unix,before.started_unix);assert_eq!(done.deadline_unix,before.deadline_unix);
+    assert_eq!(done.last_unix,before.last_unix);assert_eq!(done.baseline,before.baseline);
+    assert_eq!(done.previous,before.previous);assert_eq!(done.examples,before.examples);
+    assert_eq!(done.session_id,before.session_id);assert_eq!(done.registration_id,before.registration_id);
+    assert_eq!(done.root_id,before.root_id);assert_eq!(done.app_name,before.app_name);
+    assert_eq!(done.root_display,before.root_display);
+    drop(s);let s=Store::open_path(db).unwrap();
+    assert_eq!(s.runtime_watch_history().unwrap(),vec![done]);
+}
+
+#[test]
 fn actual_periodic_worker_observes_fixture_then_stops_without_touching_files(){
     use appnest_core::storage::run_runtime_watch_samples;
     use std::{sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};

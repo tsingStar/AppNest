@@ -9,6 +9,10 @@ use serde::{Deserialize,Serialize};
 use std::path::{Path,PathBuf};
 
 pub const MAX_WATCH_SECONDS:i64=900;
+/// Static terminal reason used when a running watch is closed only because its
+/// bounded window lapsed without any terminal update. It states that the
+/// interruption was unexpected and that the last observation was retained.
+pub const EXPIRED_RUNTIME_WATCH_REASON:&str="观察未在预期时间内正常结束，疑似运行中断；已保留最后一次观察证据，未重新采样或访问目录";
 const MAX_SCANS:u32=91;
 const MAX_HISTORY:usize=20;
 const MAX_RECORD:usize=64*1024;
@@ -148,6 +152,25 @@ impl Store{
             return Err("runtime watch concurrently changed".into());
         }
         Ok(r.summary)
+    }
+    /// Metadata-only recovery for a bounded watch whose window lapsed without a
+    /// terminal update, e.g. the sampling thread was interrupted. The trusted
+    /// native caller holds its local mutex and independently confirms that no
+    /// live worker remains before calling. Only the deadline and grace period
+    /// are inspected here: no directory is read or rescanned, no stored
+    /// observation is deleted, and retained evidence is left untouched. The
+    /// actual transition reuses `finish_runtime_watch`, whose fresh read and
+    /// CAS on the original record reject a row that became terminal (or was
+    /// otherwise rewritten) after this precheck.
+    pub fn finalize_expired_runtime_watch(&mut self,session_id:&str,at:i64)->Result<RuntimeWatchSummary>{
+        validate_capture_id(session_id)?;
+        let (status,json):(String,String)=self.0.query_row("SELECT status,record FROM managed_runtime_watches WHERE session_id=?1",[session_id],
+            |r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or("unknown runtime watch")?;
+        let r=decode_record(session_id,&status,&json)?;
+        if r.summary.status!=RuntimeWatchStatus::Running{return Err("runtime watch already finished".into());}
+        let expired=r.summary.deadline_unix.checked_add(60).ok_or("runtime time overflow")?;
+        if at<expired{return Err("runtime watch deadline grace period has not elapsed".into());}
+        self.finish_runtime_watch(session_id,at,RuntimeWatchStatus::Failed,Some(EXPIRED_RUNTIME_WATCH_REASON.into()))
     }
     /// Stored running rows are historical metadata, not live process assertions.
     pub fn runtime_watch_history(&self)->Result<Vec<RuntimeWatchSummary>>{

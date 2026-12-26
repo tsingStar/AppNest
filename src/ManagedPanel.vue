@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,ref,watch} from "vue";
-import {demo,managedList,attachManagedRoot,scanManagedRoot,scanManagedMigratedRoot,suggestManagedRoots,attachManagedSuggestion,type RootSuggestion,type App,type ManagedObservation,runtimeWatchStatus,startRuntimeWatch,stopRuntimeWatch,forgetRuntimeWatch,type RuntimeWatchView,type RuntimeWatchSummary} from "./model";
+import {demo,managedList,attachManagedRoot,scanManagedRoot,scanManagedMigratedRoot,suggestManagedRoots,attachManagedSuggestion,type RootSuggestion,type App,type ManagedObservation,runtimeWatchStatus,startRuntimeWatch,stopRuntimeWatch,forgetRuntimeWatch,finalizeInterruptedRuntimeWatch,type RuntimeWatchView,type RuntimeWatchSummary} from "./model";
 const props=defineProps<{apps:App[],initialRegistrationId?:string|null}>();
 const selected=ref(props.initialRegistrationId||"");
 const eligible=computed(()=>props.apps.filter(a=>!!a.registration_id));
@@ -36,6 +36,12 @@ async function endRuntime(){
   try{await stopRuntimeWatch();runtime.value=await runtimeWatchStatus();startStatusTimer();}
   catch(e){runtimeError.value=String(e);}
   finally{runtimeBusy.value=false;}
+}
+async function finalizeInterrupted(session:RuntimeWatchSummary){
+  if(disposed||demo||runtimeBusy.value||runtime.value.active_id||session.status!=="running")return;
+  runtimeBusy.value=true;runtimeError.value="";
+  try{if(await finalizeInterruptedRuntimeWatch(session.session_id)){runtime.value=await runtimeWatchStatus();startStatusTimer();}}
+  catch(e){runtimeError.value=String(e);}finally{runtimeBusy.value=false;}
 }
 async function forgetRuntime(session:RuntimeWatchSummary){
   if(demo||runtimeBusy.value||runtime.value.active_id||session.status==="running")return;
@@ -107,6 +113,7 @@ onMounted(()=>{if(!demo){void refresh();void refreshRuntime();}});
       <ul><li v-for="([path,kind],i) in session.examples" :key="i">{{path}} — {{changeLabels[kind]}}</li></ul>
       <p v-if="session.reason" class="warning">{{session.reason}}</p>
       <p v-if="session.status==='running' && session.session_id!==runtime.active_id">仅历史记录，不代表正在运行；关闭后不会自动恢复。</p>
+      <button v-if="session.status==='running' && session.session_id!==runtime.active_id" :disabled="demo||runtimeBusy||!!runtime.active_id" @click="finalizeInterrupted(session)">结案已过期的中断观察（保留记录）</button>
       <button v-if="session.status!=='running'" :disabled="demo||runtimeBusy||!!runtime.active_id" @click="forgetRuntime(session)">删除本次观察历史</button>
     </div>
     <p v-if="runtimeError" class="warning">{{runtimeError}}</p>

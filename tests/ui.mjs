@@ -577,3 +577,68 @@ test("official uninstaller launch remains explicit and blocks quarantine until o
     assert.ok(calls.every(c=>c.cmd!=="quarantine_apply"));
   }finally{await p.close();}
 });
+test("migration and return use explicit native roots, separately confirmed preparation and switch",async()=>{
+  const p=await browser.newPage({viewport:{width:1200,height:850}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__migrationCalls=[];
+    let commits=0;
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      window.__migrationCalls.push({cmd,args});
+      const source="C:\\fixture\\source",target="D:\\vault\\appnest-migration-m\\data",audit="D:\\vault\\appnest-migration-m",retained="C:\\fixture\\appnest-migration-original-m";
+      if(cmd==="migration_choose_source")return source;
+      if(cmd==="migration_choose_destination")return "D:\\vault";
+      if(cmd==="migration_preview")return [source,"D:\\vault",2,1,14,["one","two"]];
+      if(cmd==="migration_prepare")return [source,target,retained,audit,2];
+      if(cmd==="migration_commit"){
+        if(++commits===1)throw Error("用户取消切换");
+        return [source,target,retained,audit];
+      }
+      if(cmd==="migration_choose_return_audit")return audit;
+      if(cmd==="migration_choose_return_parent")return "C:\\fixture";
+      if(cmd==="migration_return_preview")return [target,source,3,2,23,["one","two","runtime"]];
+      if(cmd==="migration_return_prepare")return [source,target,"C:\\fixture\\appnest-return-link-r","C:\\fixture\\appnest-migration-return-r",3];
+      if(cmd==="migration_return_commit")return [source,"C:\\fixture\\appnest-migration-return-r"];
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"数据迁移",exact:true}).click();
+    const b=name=>p.getByRole("button",{name,exact:true});
+    assert.ok(await b("生成迁移预览").isDisabled());
+    await b("选择原数据目录").click();await b("选择迁移目标库").click();
+    await b("生成迁移预览").click();
+    await p.getByText("2 个文件 · 1 个目录 · 14 字节",{exact:true}).waitFor();
+    assert.equal(await b("确认切换原路径").count(),0);
+    await b("准备已校验副本").click();
+    await p.getByText("3. 迁移切换待确认",{exact:true}).waitFor();
+    await b("确认切换原路径").click();
+    await p.getByRole("alert").filter({hasText:"用户取消切换"}).waitFor();
+    assert.equal(await b("确认切换原路径").count(),0);
+    await b("生成迁移预览").click();await b("准备已校验副本").click();
+    await b("确认切换原路径").click();
+    await p.getByRole("heading",{name:"迁移完成",exact:true}).waitFor();
+    assert.ok(await b("生成迁回预览").isDisabled());
+    await b("选择迁移审计目录").click();await b("选择原链接父目录").click();
+    await b("生成迁回预览").click();
+    await p.getByText("3 个文件 · 2 个目录 · 23 字节",{exact:true}).waitFor();
+    assert.equal(await b("确认迁回原目录").count(),0);
+    await b("准备迁回副本").click();await b("确认迁回原目录").click();
+    await p.getByRole("heading",{name:"迁回完成",exact:true}).waitFor();
+    const calls=await p.evaluate(()=>window.__migrationCalls);
+    assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+    assert.equal(calls.filter(c=>c.cmd==="migration_commit").length,2);
+    assert.equal(calls.filter(c=>c.cmd==="migration_return_commit").length,1);
+  }finally{await p.close();}
+});
+test("migration demo cannot select actual roots",async()=>{
+  const p=await pageFor();
+  try{
+    await p.locator("aside").getByRole("button",{name:"数据迁移",exact:true}).click();
+    for(const name of ["选择原数据目录","选择迁移目标库","生成迁移预览","选择迁移审计目录","选择原链接父目录","生成迁回预览"]){
+      assert.ok(await p.getByRole("button",{name,exact:true}).isDisabled());
+    }
+  }finally{await p.close();}
+});

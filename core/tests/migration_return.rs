@@ -1,6 +1,6 @@
 #![cfg(windows)]
 use appnest_core::{migration_commit::commit_migration,migration_prepare::prepare_migration,
-    migration_return::{load_committed_migration,preview_return,prepare_return,commit_return},
+    migration_return::{return_original_candidate,load_committed_migration,preview_return,prepare_return,commit_return},
     migration_tree::observe_migration_tree};
 use std::{fs,os::windows::fs::MetadataExt};
 
@@ -13,6 +13,8 @@ fn return_uses_latest_live_data_not_initial_retained_copy(){
     let p=prepare_migration(&source,&vault,"migrate",2,&observe_migration_tree(&source,"preview",1,30,1024).unwrap(),30,1024).unwrap();
     let receipt=commit_migration(&p,3,30,1024).unwrap();
     assert!(load_committed_migration(&temp.path().join("wrong"),&receipt.audit).is_err());
+    assert_eq!(return_original_candidate(&receipt.audit,temp.path()).unwrap(),receipt.original);
+    assert!(return_original_candidate(&receipt.audit,&vault).is_err());
     fs::write(source.join("file"),b"new live data").unwrap();
     fs::create_dir(source.join("new-empty")).unwrap();
     fs::write(source.join("runtime"),b"runtime").unwrap();

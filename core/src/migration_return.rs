@@ -21,6 +21,8 @@ impl PreparedReturn{
     pub fn original(&self)->&Path{&self.committed.receipt.original}
     pub fn target(&self)->&Path{&self.committed.receipt.target}
     pub fn audit(&self)->&Path{self.copy.audit()}
+    pub fn file_count(&self)->usize{self.copy.file_count()}
+    pub fn archived_link_hint(&self)->Result<PathBuf,String>{Ok(self.original().parent().ok_or("missing original parent")?.join(format!("appnest-return-link-{}",self.copy.id)))}
 }
 fn read_receipt(audit:&Path)->Result<MigrationCommitReceipt,String>{
     let mut bytes=Vec::new();
@@ -35,6 +37,21 @@ fn original_child(path:&Path)->Result<PathBuf,String>{
     validate_backup_relative(name)?;
     Ok(parent.join(name))
 }
+/// Read only the migration record's child name, never use an arbitrary path from
+/// the record. Both the audit and physical parent have been explicitly chosen.
+pub fn return_original_candidate(audit:&Path,parent:&Path)->Result<PathBuf,String>{
+    let audit=ntfs_directory(audit)?;
+    let parent=ntfs_directory(parent)?;
+    let receipt=read_receipt(&audit)?;
+    validate_capture_id(&receipt.operation_id)?;
+    let name=receipt.original.file_name().and_then(|n|n.to_str()).ok_or("invalid recorded link child")?;
+    validate_backup_relative(name)?;
+    let original=parent.join(name);
+    if receipt.audit!=audit||receipt.original!=original{return Err("record does not match the explicitly chosen original parent".into());}
+    Ok(original)
+}
+
+///
 /// Both original link and audit directory must come from explicit trusted native
 /// selection. The target is derived only as the audit's fixed physical child.
 pub fn load_committed_migration(original:&Path,audit:&Path)->Result<CommittedMigration,String>{

@@ -31,7 +31,8 @@ import {
 import ObservationPanel from "./ObservationPanel.vue";
 import BackupPanel from "./BackupPanel.vue";
 import QuarantinePanel from "./QuarantinePanel.vue";
-const page = ref<"inventory" | "observation" | "backup" | "quarantine">("inventory"),
+import MigrationPanel from "./MigrationPanel.vue";
+const page = ref<"inventory" | "observation" | "backup" | "quarantine" | "migration">("inventory"),
   data = ref<Report>({ apps: [], warnings: [] }),
   busy = ref(false),
   failed = ref(false),
@@ -116,6 +117,7 @@ function openObservation() {
 }
 function openBackup(){page.value="backup";current.value=undefined;}
 function openQuarantine(){page.value="quarantine";current.value=undefined;}
+function openMigration(){page.value="migration";current.value=undefined;}
 const list = computed(() => {
   const arr = data.value.apps.filter(
     (a) =>
@@ -177,6 +179,9 @@ function hue(s: string) {
       >
         <component :is="icon" />{{ label }}
       </button>
+      <button v-else-if="label === '数据迁移'" :class="{ active: page === 'migration' }" @click="openMigration">
+        <component :is="icon" />{{ label }}
+      </button>
       <button v-else-if="label === '卸载与回收站'" :class="{ active: page === 'quarantine' }" @click="openQuarantine">
         <component :is="icon" />{{ label }}
       </button>
@@ -196,6 +201,7 @@ function hue(s: string) {
     <ObservationPanel v-if="page === 'observation'" />
     <BackupPanel v-else-if="page === 'backup'" />
     <QuarantinePanel v-else-if="page === 'quarantine'" />
+    <MigrationPanel v-else-if="page === 'migration'" />
     <template v-else-if="!current">
       <header>
         <h1>全部应用</h1>
@@ -389,7 +395,7 @@ function hue(s: string) {
         <p>
           需先核验本地 NTFS 卷、进程占用、目录链接和副本完整性。当前未执行检查。
         </p>
-        <button disabled>开始迁移</button> <button disabled>迁回</button>
+        <button class="blue" @click="openMigration">打开迁移管理</button>
       </section>
       <template v-else>
         <header>

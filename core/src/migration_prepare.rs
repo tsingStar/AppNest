@@ -25,6 +25,9 @@ impl PreparedMigration{
     pub fn audit(&self)->&Path{&self.audit}
     pub fn target(&self)->&Path{&self.data}
     pub fn file_count(&self)->usize{self.evidence.manifest.entries.len()}
+    pub fn retained_original_hint(&self)->Result<PathBuf,String>{
+        Ok(self.source.parent().ok_or("missing source parent")?.join(format!("appnest-migration-original-{}",self.id)))
+    }
 }
 fn expected_security<'a>(e:&'a MigrationEvidence,name:&str)->Result<&'a str,String>{
     e.security.get(name).map(String::as_str).ok_or("missing migration security evidence".into())
@@ -83,15 +86,20 @@ fn copy_one(source:&Path,data:&Path,entry:&BackupEntry,e:&MigrationEvidence)->Re
     drop(to);drop(from);
     finish_metadata(&target,&entry.relative,e)
 }
+/// Read-only source and destination validation before asking for a tree preview.
+pub fn validate_migration_roots(source:&Path,destination_parent:&Path)->Result<(PathBuf,PathBuf),String>{
+    let source=validate_migration_source(source)?;
+    let destination_parent=ntfs_directory(destination_parent)?;
+    disjoint_roots(&source,&destination_parent)?;
+    Ok((source,destination_parent))
+}
 /// The trusted caller explicitly confirms these exact roots and the read-only
 /// preview. All original files stay in place. The completed data directory
 /// contains ordinary content, layout, supported attrs, mtime and owner/group/DACL.
 /// Does not claim SACL, creation/access time or arbitrary metadata preservation.
 pub fn prepare_migration(source:&Path,destination_parent:&Path,id:&str,at:i64,preview:&MigrationEvidence,
     max_entries:usize,max_bytes:u64)->Result<PreparedMigration,String>{
-    let source=validate_migration_source(source)?;
-    let destination_parent=ntfs_directory(destination_parent)?;
-    disjoint_roots(&source,&destination_parent)?;
+    let (source,destination_parent)=validate_migration_roots(source,destination_parent)?;
     prepare_copy(&source,&destination_parent,id,at,preview,max_entries,max_bytes,false)
 }
 // Internal caller has verified the exact live Junction and explicit roots;

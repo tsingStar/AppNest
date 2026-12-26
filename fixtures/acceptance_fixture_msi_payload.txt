@@ -1,0 +1,1 @@
+AppNest MSI acceptance fixture: inert text payload. ProductCode 6434453E-1AFA-4673-ACAF-1AF674191A4E.

@@ -89,3 +89,17 @@ Windows 真实原生对话框、真实跨卷迁移/释放、真实应用安装�
 ## 安装后登记候选与关联
 
 128 项 Windows 原生核心串行、34 项模拟 UI 及 Windows MSVC cargo check 和前端构建通过。新增六项纯合成登记测试覆盖新旧/变化、不同视图、部分旧登记、缺失视图、警告和数量限制；UI 模拟验证明确操作、取消及仅ID传入。未真实运行安装程序或修改注册表、实际业务原生对话框仍待隔离VM。
+
+## 0.1.4 自动观察与安装关联内测包
+
+本轮 128 项 Windows 原生核心串行、34 项模拟 UI、MSVC cargo check、Vue/Vite build、实际 MSVC release/NSIS x64 构建通过；实际 appnest.exe 隔离离线自检和隐藏 WebView2 演示自检均退出码 0。未执行真实安装、卸载或跨卷业务操作。
+
+- AppNest_0.1.4_x64-setup.exe：3534843 字节，未签名，SHA256 DB6B1917B8AD8CBF68F9A1FABAEF415EB80F7491B20B09CD63C7B2A5E76912AA。
+- appnest.exe：15322112 字节，未签名，SHA256 9952F6FDC4F48BE1503BB9E827A9321F6EFDB426597AC9C89F7492FD1A25E85C。
+- AppNestAcceptanceFixture.msi：32768 字节，SHA256 900AA75F63F59265AB582FBFAED3B2B150C3D47A10E4B6B0C055EB2B73225804。源文件位于 fixtures，使用官方 WiX 5.0.2（https://www.nuget.org/packages/wix/5.0.2，MS-RL）在 D 盘项目范围内构建。静态验证脚本 Test-AppNestAcceptanceMsi.ps1 全部通过：x64、per-user、唯一 ProductCode、单一惰性文本、专用 HKCU 标记、Type51 设置 ARPINSTALLLOCATION、无自动升级移除；没有执行 MSI 安装或卸载。重建命令（使用已安装项目局部 WiX）：
+
+```powershell
+wix build -arch x64 -b fixtures -pdbtype none fixtures\acceptance_fixture_msi.wxs -out target\artifacts\acceptance-fixtures\AppNestAcceptanceFixture.msi
+```
+
+仅供可丢弃隔离 VM 使用，真实 GUI、跨盘和 MSI 卸载验证仍待 VM；不声明已完整验收真实业务。D 盘构建和缓存，C 盘检查约 8.77GiB。

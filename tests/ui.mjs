@@ -1064,6 +1064,7 @@ test("application runtime probe is explicit, path-scoped and never sends process
       window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
         window.__runtimeCalls.push({cmd,args});
         if(cmd==="inventory")return{apps:[{name:"Fixture",publisher:"Vendor",version:"1",location:"D:\\fixture",kib:null,sources:["HKCU/64/fixture"],registration_id:"hkcu/64/fixture"}],warnings:[]};
+        if(cmd==="app_service_clues")return{supported:true,root_display:"D:\\fixture",matches:[{name:"FixtureService",image:"D:\\fixture\\worker.exe",start_type:3,shared_process:false}],matched_total:1,scanned:80,unavailable:12,truncated:false,reason:null};
         if(cmd==="app_runtime_probe")return{supported:true,root_display:"D:\\fixture",matches:[{pid:123,parent_pid:99,image:"D:\\fixture\\worker.exe"}],matched_total:1,scanned:100,unavailable:9,truncated:false,reason:null};
         throw Error("unexpected "+cmd);
       }};
@@ -1077,6 +1078,13 @@ test("application runtime probe is explicit, path-scoped and never sends process
     const calls=await p.evaluate(()=>window.__runtimeCalls);
     assert.deepEqual(calls.find(c=>c.cmd==="app_runtime_probe").args,{registrationId:"hkcu/64/fixture"});
     assert.ok(calls.every(c=>!c.cmd.includes("kill")&&!c.cmd.includes("terminate")));
+    assert.equal(calls.filter(c=>c.cmd==="app_service_clues").length,0);
+    await p.getByRole("button",{name:"检查关联服务登记",exact:true}).click();
+    await p.getByText(/FixtureService · 按需/).waitFor();
+    await p.getByText(/发现 1 项服务路径线索/).waitFor();
+    const serviceCalls=await p.evaluate(()=>window.__runtimeCalls);
+    assert.deepEqual(serviceCalls.filter(c=>c.cmd==="app_service_clues").map(c=>c.args),[{registrationId:"hkcu/64/fixture"}]);
+    assert.ok(serviceCalls.every(c=>!c.cmd.includes("delete")&&!c.cmd.includes("disable")&&!c.cmd.includes("stop")));
   }finally{await p.close();}
 });
 

@@ -361,3 +361,9 @@ export async function attachInstallRegistrationCandidate(operationId:string,regi
   if(demo)throw new Error("演示模式不能关联实际目录");
   return invoke<BoundRoot|null>("registration_attach_install_candidate",{operationId,registrationId});
 }
+
+export type ServiceClueReport={supported:boolean;root_display:string;matches:{name:string;image:string;start_type:number|null;shared_process:boolean}[];matched_total:number;scanned:number;unavailable:number;truncated:boolean;reason:string|null};
+export async function probeAppServiceClues(registrationId:string):Promise<ServiceClueReport>{
+  if(demo)throw new Error("演示模式不读取实际服务登记");
+  return invoke<ServiceClueReport>("app_service_clues",{registrationId});
+}

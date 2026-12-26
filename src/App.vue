@@ -25,6 +25,8 @@ import {
   captureSnapshot,
   snapshotHistory,
   probeAppRuntime,
+  probeAppServiceClues,
+  type ServiceClueReport,
   type ApplicationProcessProbe,
   type Report,
   type App,
@@ -98,8 +100,9 @@ function localDate(at: number) {
   return new Date(at * 1000).toLocaleString();
 }
 const runtimeProbe=ref<ApplicationProcessProbe|null>(null),runtimeBusy=ref(false),runtimeError=ref("");
+const serviceClues=ref<ServiceClueReport|null>(null),serviceBusy=ref(false),serviceError=ref("");
 let runtimeEpoch=0;
-watch(current,()=>{runtimeEpoch++;runtimeProbe.value=null;runtimeBusy.value=false;runtimeError.value="";});
+watch(current,()=>{runtimeEpoch++;runtimeProbe.value=null;runtimeBusy.value=false;runtimeError.value="";serviceClues.value=null;serviceBusy.value=false;serviceError.value="";});
 async function checkRuntime(){
   const a=current.value,epoch=runtimeEpoch;
   if(!a?.registration_id||demo||runtimeBusy.value)return;
@@ -108,6 +111,15 @@ async function checkRuntime(){
   catch(e){if(epoch===runtimeEpoch)runtimeError.value=String(e);}
   finally{if(epoch===runtimeEpoch)runtimeBusy.value=false;}
 }
+async function checkServiceClues(){
+  const a=current.value,epoch=runtimeEpoch;
+  if(!a?.registration_id||demo||serviceBusy.value)return;
+  tab.value="运行依赖";serviceClues.value=null;serviceBusy.value=true;serviceError.value="";
+  try{const r=await probeAppServiceClues(a.registration_id);if(epoch===runtimeEpoch&&current.value===a)serviceClues.value=r;}
+  catch(e){if(epoch===runtimeEpoch)serviceError.value=String(e);}
+  finally{if(epoch===runtimeEpoch)serviceBusy.value=false;}
+}
+function serviceStartLabel(v:number|null){return v===2?"自动":v===3?"按需":v===4?"已禁用":v===0?"引导":v===1?"系统":"未知";}
 const managedRegistrationId=ref<string|null>(null);
 const workflowApp=ref<App>();
 const workflowRootId=ref(''),installGuideError=ref('');
@@ -472,6 +484,21 @@ function hue(s: string) {
               <p v-else>未发现可核验的路径匹配进程；不代表所有子进程或服务已经停止。</p>
               <p>检查 {{runtimeProbe.scanned}} 项 · 路径不可读 {{runtimeProbe.unavailable}} · {{runtimeProbe.truncated?"达到扫描上限":"扫描已结束"}}</p>
               <p v-for="p in runtimeProbe.matches" :key="p.pid">PID {{p.pid}} · 父PID线索 {{p.parent_pid}}<br/>{{p.image}}</p>
+            </template>
+          </div>
+        </section>
+        <section v-if="tab === '运行依赖'">
+          <header><h2>关联服务登记线索</h2><button :disabled="demo||serviceBusy||!current.registration_id" @click="checkServiceClues">检查关联服务登记</button></header>
+          <p>仅只读匹配当前登记安装目录范围内的明确服务 EXE 路径。不显示命令行参数，不读取文件内容，不启动、停止、禁用或删除服务。发现线索不代表独占归属、运行状态或可清理。</p>
+          <p v-if="serviceBusy">正在检查服务登记…</p><p v-if="serviceError" class="warning">{{serviceError}}</p>
+          <div v-if="serviceClues">
+            <p v-if="!serviceClues.supported">{{serviceClues.reason}}</p>
+            <template v-else>
+              <p v-if="serviceClues.matched_total">发现 {{serviceClues.matched_total}} 项服务路径线索（默认保护）</p>
+              <p v-else>未找到明确路径线索，不代表没有关联服务。</p>
+              <p>检查 {{serviceClues.scanned}} 项 · 不可确认 {{serviceClues.unavailable}} · {{serviceClues.truncated?"达到扫描上限":"本次枚举结束"}}</p>
+              <p v-if="serviceClues.matched_total>serviceClues.matches.length">仅显示 {{serviceClues.matches.length}} 项匹配线索。</p>
+              <p v-for="r in serviceClues.matches" :key="r.name">{{r.name}} · {{serviceStartLabel(r.start_type)}} · {{r.shared_process?"共享进程线索":"独立进程配置"}} · 保护<br/>{{r.image}}</p>
             </template>
           </div>
         </section>

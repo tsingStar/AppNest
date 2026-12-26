@@ -8,9 +8,11 @@
 - 有界、仅元数据、只读的差异比较。
 - 安装观察状态与审计（InstallSession 的 pending/completed/failed/cancelled 状态，以及 install_observations 的校验 JSON 记录）。
 - 手动观察 UI：原生文件夹选择器与原生确认/取消对话框（https://v2.tauri.app/plugin/dialog/），前端不提供路径或 ID，单一活动范围，支持开始/完成/取消，并显示有界历史摘要与扫描失败状态。
+- 独立的安装器启动核心：验证绝对 .exe 路径、DOS/PE 头、4 GiB 上限与元数据/SHA256，启动前重新校验，仅跟踪直接父进程 PID 与退出状态；未在 UI 暴露，实际启动仅以无害合成退出码夹具测试。
 
 ## 计划
-- 自动安装器启动与注册表/进程归因（核心编排 installation_flow 与手动观察 UI 已实现；安装器启动仍未实现）。
+- 安装器启动 UI：原生文件选择器与确认对话框（核心启动器已实现但未接入 UI）。
+- 进程审计与注册表归因。
 - 内容备份与恢复。
 - 受保护卸载。
 - Junction 迁移。

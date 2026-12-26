@@ -55,6 +55,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "winreg 0.55.0",
 ]

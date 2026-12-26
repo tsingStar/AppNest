@@ -5,6 +5,8 @@ pub mod conflict_prepare;
 mod restore_move;
 pub mod restore_missing;
 pub mod restore_preview;
+#[cfg(windows)]
+pub mod reset_apply;
 pub mod restore_plan;
 pub mod current_content;
 pub mod backup_restore;

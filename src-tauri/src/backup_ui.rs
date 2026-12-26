@@ -12,6 +12,7 @@ use appnest_core::{
     conflict_commit::commit_prepared_conflicts,
     restore_preview::preview_original_location,
 };
+use appnest_core::reset_apply::{plan_reset,apply_reset,ResetOutcome};
 use std::{path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
@@ -328,5 +329,29 @@ pub async fn backup_commit_conflicts(app:AppHandle)->Result<(usize,String),Strin
         check_bound_baseline(&app,&selection)?;
         commit_prepared_conflicts(prepared,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES)
             .map(|(n,p)|(n,p.display().to_string()))
+    }).await.map_err(|e|e.to_string())?
+}
+
+
+/// Application-bound one-entry reset of known file changes. Exact file paths
+/// are taken from the native preview, never from renderer arguments.
+#[tauri::command]
+pub async fn backup_reset_bound(app:AppHandle)->Result<ResetOutcome,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<BackupUiState>();
+        let mut selection=state.0.lock().map_err(|_|"backup state unavailable")?;
+        if selection.bound_baseline.is_none(){return Err("请先验证并选择应用内容基线".into());}
+        let expected=selection.preview.take().ok_or("请先生成新的原位置预览")?;
+        selection.prepared=None;
+        let capture=selection.capture.as_deref().ok_or("选择已有备份")?;
+        let target=selection.original.as_deref().ok_or("选择现有目标目录")?;
+        let (vault,id)=capture_parts(capture)?;
+        let plan=plan_reset(&expected)?;
+        let (operation,at)=identifier("reset")?;
+        let list=plan.missing.iter().map(|p|format!("恢复缺失：{p}")).chain(plan.conflicts.iter().map(|p|format!("备份原件并替换：{p}"))).collect::<Vec<_>>().join("\n");
+        let msg=format!("统一恢复已核验基线中的 {} 个缺失文件和 {} 个精确内容冲突；{} 个预览额外文件保持不动。将复核应用身份、原目录和备份摘要，先恢复缺失，再双份备份并安全替换冲突；不永久删除、不执行程序。若中途失败会保留已执行步骤及审计，不是原子全量出厂重置。请先关闭应用。\n\n基线：{}\n原位置：{}\n\n{}\n\n确认恢复上述文件？",plan.missing.len(),plan.conflicts.len(),plan.protected_extra,capture.display(),target.display(),list);
+        if msg.encode_utf16().count()>3600{return Err("确认清单过长，请分批处理".into());}
+        if !app.dialog().message(msg).title("AppNest 确认应用基线统一恢复").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Err("用户取消恢复，请重新生成预览".into());}
+        apply_reset(vault,id,target,&operation,at,&expected,||check_bound_baseline(&app,&selection))
     }).await.map_err(|e|e.to_string())?
 }

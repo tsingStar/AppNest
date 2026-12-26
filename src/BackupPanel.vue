@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed,onMounted,ref } from "vue";
 import { demo,chooseBackupSource,chooseBackupVault,chooseBackupCapture,chooseRestoreDestination,
-  createContentBackup,verifyContentBackup,restoreContentBackup,chooseOriginalTarget,previewOriginalRestore,restoreMissing,prepareConflictRestore,commitConflictRestore,type OriginalRestorePreview,type ContentBackupSummary,managedList,appBaselineHistory,captureAppBaseline,selectAppBaseline,type App,type AppContentBaseline,type ManagedObservation } from "./model";
+  createContentBackup,verifyContentBackup,restoreContentBackup,chooseOriginalTarget,previewOriginalRestore,restoreMissing,prepareConflictRestore,commitConflictRestore,type OriginalRestorePreview,type ContentBackupSummary,managedList,appBaselineHistory,captureAppBaseline,selectAppBaseline,type App,type AppContentBaseline,type ManagedObservation,applyBoundReset,type BoundResetOutcome } from "./model";
 const props=defineProps<{app?:App}>();
 const emit=defineEmits<{manage:[]}>();
 const registrationId=computed(()=>props.app?.registration_id||"");
@@ -21,13 +21,19 @@ async function captureBaseline(){await run(async()=>{
 async function selectBaseline(row:AppContentBaseline){await run(async()=>{
   if(!registrationId.value)return;
   // Selection failure must not leave any prior writable preview visible.
-  boundCapture.value="";capture.value=null;original.value=null;verified.value=null;restored.value=null;preview.value=null;prepared.value=null;missingReceipt.value=null;conflictReceipt.value=null;
+  resetReceipt.value=null;boundCapture.value="";capture.value=null;original.value=null;verified.value=null;restored.value=null;preview.value=null;prepared.value=null;missingReceipt.value=null;conflictReceipt.value=null;
   const value=await selectAppBaseline(registrationId.value,row.capture_id);
   if(value){verified.value=value[0];capture.value=value[0][1];original.value=value[1];boundCapture.value=row.capture_id;}
 });}
 onMounted(()=>{if(!demo&&registrationId.value)void run(refreshBaselines);});
 const source=ref<string|null>(null), vault=ref<string|null>(null), capture=ref<string|null>(null), destination=ref<string|null>(null);
 const original=ref<string|null>(null),preview=ref<OriginalRestorePreview|null>(null),missingReceipt=ref<[number,string]|null>(null),prepared=ref<[number,string]|null>(null),conflictReceipt=ref<[number,string]|null>(null);
+const resetReceipt=ref<BoundResetOutcome|null>(null);
+const canReset=computed(()=>!!boundCapture.value&&!!preview.value&&preview.value[2]<=100&&preview.value[3]<=20&&preview.value[3]===(preview.value[6]??0)&&preview.value[2]+preview.value[3]>0);
+async function resetKnownFiles(){if(!canReset.value)return;await run(async()=>{
+  resetReceipt.value=null;preview.value=null;prepared.value=null;missingReceipt.value=null;conflictReceipt.value=null;
+  resetReceipt.value=await applyBoundReset();
+});}
 const dispositions={MissingCandidate:"缺失候选",Conflict:"冲突（保护）",ExtraProtected:"额外文件（保护）"};
 const verified=ref<ContentBackupSummary|null>(null), restored=ref<string|null>(null), busy=ref(false), error=ref("");
 async function run(task:()=>Promise<void>){
@@ -43,7 +49,7 @@ async function createBackup(){await run(async()=>{const value=await createConten
 async function verify(){await run(async()=>{verified.value=null;restored.value=null;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;verified.value=await verifyContentBackup();});}
 async function restore(){await run(async()=>{restored.value=null;restored.value=await restoreContentBackup();});}
 async function pickOriginal(){await run(async()=>{const value=await chooseOriginalTarget();if(value!==null){boundCapture.value="";original.value=value;preview.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;}});}
-async function previewOriginal(){await run(async()=>{missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;preview.value=null;preview.value=await previewOriginalRestore();});}
+async function previewOriginal(){await run(async()=>{resetReceipt.value=null;missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;preview.value=null;preview.value=await previewOriginalRestore();});}
 async function applyMissing(){await run(async()=>{missingReceipt.value=null;prepared.value=null;conflictReceipt.value=null;preview.value=null;missingReceipt.value=await restoreMissing();});}
 async function prepareConflicts(){await run(async()=>{preview.value=null;prepared.value=null;conflictReceipt.value=null;prepared.value=await prepareConflictRestore();});}
 async function commitConflicts(){await run(async()=>{prepared.value=null;conflictReceipt.value=null;conflictReceipt.value=await commitConflictRestore();});}
@@ -120,6 +126,8 @@ async function commitConflicts(){await run(async()=>{prepared.value=null;conflic
       <p>一致 {{ preview[1] }} · 缺失候选 {{ preview[2] }} · 冲突 {{ preview[3] }} · 受保护额外 {{ preview[4] }}</p>
       <p>变化示例（最多100项，缺失候选优先展示）：</p>
       <ul><li v-for="([path,kind],index) in preview[5]" :key="index">{{ path }} — {{ dispositions[kind] }}</li></ul>
+      <button v-if="boundCapture" class="blue" :disabled="demo||busy||!canReset" @click="resetKnownFiles">统一恢复基线文件</button>
+      <p v-if="boundCapture">一次明确确认后处理受支持的缺失和同路径冲突，并重新校验。未知额外文件不动；路径别名、类型冲突或数量超限时，请分批或手动处理。</p>
       <button class="blue" :disabled="demo||busy||preview[2]===0||preview[2]>100" @click="applyMissing">只恢复缺失文件</button>
       <p>最多一次恢复100个已完整显示的缺失候选。执行前重新核验并原生确认；保留冲突与额外文件，目标下新增审计目录。此操作不是完整重置。</p>
       <h3>同路径内容冲突：{{ preview[6] ?? 0 }} 项可准备</h3>
@@ -133,6 +141,14 @@ async function commitConflicts(){await run(async()=>{prepared.value=null;conflic
     <p>已准备 {{ prepared[0] }} 项，原件及备份版本已保存：{{ prepared[1] }}</p>
     <button class="blue" :disabled="demo||busy" @click="commitConflicts">确认执行冲突替换</button>
     <p>将重新验证现有文件，把原件移动到审计目录后放入备份版本；不是原子完整重置。保留其他冲突与额外文件。</p>
+  </section>
+  <section v-if="resetReceipt">
+    <h2>{{resetReceipt.status==="verified"?"基线文件已核验恢复":"恢复未完全结束"}}</h2>
+    <p>已确认恢复缺失 {{resetReceipt.restored_missing}} · 已确认替换冲突 {{resetReceipt.replaced_conflicts}} · 原预览受保护额外 {{resetReceipt.protected_extra}}。</p>
+    <p v-if="resetReceipt.error" class="warning">{{resetReceipt.error}}。可能已有部分步骤完成；请保留审计并重新预览。</p>
+    <p v-if="resetReceipt.missing_audit">缺失恢复审计位置：{{resetReceipt.missing_audit}}</p>
+    <p v-if="resetReceipt.conflict_audit">冲突替换审计位置：{{resetReceipt.conflict_audit}}</p>
+    <p>仅已绑定目录的普通文件内容，非软件全量出厂重置。</p>
   </section>
   <p v-if="conflictReceipt">已替换 {{ conflictReceipt[0] }} 个文件；原件及审计：{{ conflictReceipt[1] }}</p>
   <p v-if="missingReceipt">已恢复 {{ missingReceipt[0] }} 个缺失文件；审计目录：{{ missingReceipt[1] }}</p>

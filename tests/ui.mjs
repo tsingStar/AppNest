@@ -905,6 +905,7 @@ test("application baseline is app-bound and selects verified paths for existing 
         if(cmd==="app_baseline_capture"){history=[row];return row;}
         if(cmd==="app_baseline_select")return [[row.capture_id,"D:\\vault\\baseline-1",row.files,row.bytes],row.root_display];
         if(cmd==="backup_preview_original")return ["D:\\source",1,1,0,1,[["missing","MissingCandidate"],["extra","ExtraProtected"]],0,[]];
+        if(cmd==="backup_reset_bound")return {status:"verified",restored_missing:1,replaced_conflicts:0,protected_extra:1,missing_audit:"D:\\source\\audit",conflict_audit:null,error:null};
         throw Error("unexpected "+cmd);
       }};
     });
@@ -923,7 +924,11 @@ test("application baseline is app-bound and selects verified paths for existing 
     const calls=await p.evaluate(()=>window.__baselineCalls);
     assert.deepEqual(calls.find(c=>c.cmd==="app_baseline_capture").args,{registrationId:"hkcu/64/fixture",rootId:"root-1"});
     assert.deepEqual(calls.find(c=>c.cmd==="app_baseline_select").args,{registrationId:"hkcu/64/fixture",captureId:"baseline-1"});
-    assert.ok(calls.every(c=>!c.cmd.includes("restore_missing")&&!c.cmd.includes("commit_conflict")));
+    assert.ok(calls.every(c=>!c.cmd.includes("restore_missing")&&!c.cmd.includes("commit_conflict")&&c.cmd!=="backup_reset_bound"));
+    await p.getByRole("button",{name:"统一恢复基线文件",exact:true}).click();
+    await p.getByRole("heading",{name:"基线文件已核验恢复",exact:true}).waitFor();
+    const reset=(await p.evaluate(()=>window.__baselineCalls)).filter(c=>c.cmd==="backup_reset_bound");
+    assert.equal(reset.length,1);assert.deepEqual(reset[0].args??{},{});
   }finally{await p.close();}
 });
 

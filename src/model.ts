@@ -304,3 +304,7 @@ export async function selectAppBaseline(registrationId:string,captureId:string):
   if(demo)throw new Error("演示模式不能选择应用内容基线");
   return invoke<AppBaselineSelection|null>("app_baseline_select",{registrationId,captureId});
 }
+
+
+export type BoundResetOutcome={status:"verified"|"incomplete";restored_missing:number;replaced_conflicts:number;protected_extra:number;missing_audit:string|null;conflict_audit:string|null;error:string|null};
+export const applyBoundReset=()=>backupCommand<BoundResetOutcome>("backup_reset_bound");

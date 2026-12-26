@@ -104,7 +104,10 @@ fn main() {
             install_observation::observation_history,
             install_observation::installer_choose,
             install_observation::installer_launch_selected,
-            install_observation::installer_poll
+            install_observation::installer_poll,
+            install_observation::registration_observation_status,
+            install_observation::registration_observation_baseline,
+            install_observation::registration_observation_after
         ])
         .run(tauri::generate_context!())
         .expect("AppNest startup failed");

@@ -24,6 +24,7 @@ use appnest_core::installer::{launch_installer, InstallerCandidate, InstallerLau
 use appnest_core::installation_flow::{
     begin_observation, finish_observation, ObservationScope,
 };
+use appnest_core::registration_observation::{diff_evidence, RegistryEvidence, RegistryChangeKind, MAX_REGISTRY_ENTRIES};
 use appnest_core::storage::Store;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -425,4 +426,78 @@ pub async fn installer_poll(app: AppHandle) -> Result<Option<InstallerLaunchAudi
         }
         Ok(audit)
     }).await.map_err(|e|e.to_string())?
+}
+
+type RegistrationSummary = (i64, usize, Option<(i64, usize, usize, usize, usize)>);
+
+fn registration_summary(store: &Store, id: &str) -> Result<Option<RegistrationSummary>, String> {
+    let Some((at, baseline, after)) = store.registration_evidence(id).map_err(|e| e.to_string())? else { return Ok(None); };
+    let counts = if let Some((end, evidence)) = after {
+        let changes = diff_evidence(&baseline, &evidence)?;
+        let mut added=0; let mut changed=0; let mut missing=0;
+        for change in changes {
+            match change.kind {
+                RegistryChangeKind::Added => added+=1,
+                RegistryChangeKind::Changed => changed+=1,
+                RegistryChangeKind::Missing => missing+=1,
+            }
+        }
+        Some((end,evidence.entries.len(),added,changed,missing))
+    } else { None };
+    Ok(Some((at,baseline.entries.len(),counts)))
+}
+
+/// Read-only summary of already stored evidence; never scans the registry.
+#[tauri::command]
+pub async fn registration_observation_status(app: AppHandle) -> Result<Option<RegistrationSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state=app.state::<ObservationUiState>();
+        let selection=lock_selection(&state)?;
+        let Some(id)=selection.active_id.as_deref() else {return Ok(None);};
+        registration_summary(&open_store(&app,false)?,id)
+    }).await.map_err(|e|e.to_string())?
+}
+
+fn capture_registration(app: &AppHandle, after: bool) -> Result<RegistrationSummary,String> {
+    let state=app.state::<ObservationUiState>();
+    let selection=lock_selection(&state)?;
+    let id=selection.active_id.as_deref().ok_or("begin an observation first")?;
+    if selection.active_process.is_some() || selection.launch_failure.is_some() {
+        return Err("poll installer until a recorded terminal outcome before capturing registration evidence".into());
+    }
+    let mut store=open_store(app,false)?;
+    let existing=registration_summary(&store,id)?;
+    let launch=store.installer_launch(id).map_err(|e|e.to_string())?;
+    if after {
+        if existing.as_ref().is_none_or(|r|r.2.is_some()) {
+            return Err("registration after requires an uncompleted baseline".into());
+        }
+        if launch.as_ref().is_some_and(|a|matches!(a.outcome,LaunchOutcome::Prepared|LaunchOutcome::Running{..})) {
+            return Err("installer launch outcome is not terminal".into());
+        }
+    } else if existing.is_some() || launch.is_some() {
+        return Err("capture registration baseline before any installer launch".into());
+    }
+    let phase=if after {"确认已结束安装（如有），采集后置登记证据？"} else {"请在安装之前采集基线。现在开始？"};
+    let confirmed=app.dialog().message(format!(
+        "只读扫描 HKLM/HKCU 的卸载登记（32/64 位视图），最多 20,000 条枚举项，将登记元数据保存在 AppNest 本地数据库。不是全注册表扫描，不证明归属，不会修改或删除注册表。\n\n{}",phase))
+        .title("AppNest 卸载登记观察")
+        .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel).blocking_show();
+    if !confirmed { return Err("用户取消登记观察".into()); }
+    let report=appnest_core::windows::scan_raw_bounded(MAX_REGISTRY_ENTRIES)?;
+    let evidence=RegistryEvidence::from_raw_report(&report,MAX_REGISTRY_ENTRIES)?;
+    let at=unix_now()?;
+    if after {store.record_registration_after(id,at,evidence)} else {store.record_registration_baseline(id,at,evidence)}
+        .map_err(|e|e.to_string())?;
+    registration_summary(&store,id)?.ok_or("registration evidence was not recorded".into())
+}
+
+#[tauri::command]
+pub async fn registration_observation_baseline(app: AppHandle) -> Result<RegistrationSummary,String> {
+    tauri::async_runtime::spawn_blocking(move || capture_registration(&app,false)).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn registration_observation_after(app: AppHandle) -> Result<RegistrationSummary,String> {
+    tauri::async_runtime::spawn_blocking(move || capture_registration(&app,true)).await.map_err(|e|e.to_string())?
 }

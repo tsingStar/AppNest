@@ -225,3 +225,61 @@ test("installer selection, cancelled launch retry, running lock, poll and manual
   assert.ok(calls.every((c) => Object.keys(c.args ?? {}).length === 0));
   await p.close();
 });
+
+test("optional registration evidence uses only native confirmation commands", async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;
+    window.__registryCalls=[];
+    const summary={operation_id:"reg-fixture",registration_id:null,root_display:"D:\\fixture",status:"pending",started_unix:1700000000,finished_unix:null,created:0,metadata_changed:0,missing:0,reason:null};
+    let active=null, evidence=null, baselineAttempts=0, afterAttempts=0;
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd.startsWith("registration_observation_"))window.__registryCalls.push({cmd,args});
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      if(cmd==="observation_active")return active;
+      if(cmd==="observation_history")return active?[active]:[];
+      if(cmd==="observation_choose_root")return summary.root_display;
+      if(cmd==="observation_begin"){active=summary;return active;}
+      if(cmd==="registration_observation_status")return evidence;
+      if(cmd==="installer_poll")return null;
+      if(cmd==="registration_observation_baseline"){
+        if(++baselineAttempts===1)throw Error("用户取消登记观察");
+        evidence=[1700000001,10,null];return evidence;
+      }
+      if(cmd==="registration_observation_after"){
+        if(++afterAttempts===1)throw Error("raw report contains warning");
+        evidence=[1700000001,10,[1700000005,11,2,1,1]];return evidence;
+      }
+      if(cmd==="observation_finish"){active=null;return {...summary,status:"completed",finished_unix:1700000006};}
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"托管安装",exact:true}).click();
+    const button=name=>p.getByRole("button",{name,exact:true});
+    await button("选择观察目录").click();await button("开始观察").click();
+    await p.getByText(/reg-fixture/).waitFor();
+    assert.ok(await button("采集后置登记").isDisabled());
+    await button("采集登记基线").click();
+    await p.getByRole("alert").filter({hasText:"用户取消登记观察"}).waitFor();
+    await button("采集登记基线").click();
+    await p.getByText(/基线登记 10 条/).waitFor();
+    assert.ok(await button("采集登记基线").isDisabled());
+    await button("采集后置登记").click();
+    await p.getByRole("alert").filter({hasText:"raw report contains warning"}).waitFor();
+    await p.getByText(/尚无后置登记/).waitFor();
+    await button("采集后置登记").click();
+    await p.getByText("后置登记 11 条 · 新增 2 · 变化 1 · 缺失 1",{exact:true}).waitFor();
+    assert.ok(await button("采集后置登记").isDisabled());
+    await button("刷新历史").click();
+    await p.getByText(/后置登记 11 条/).waitFor();
+    await button("完成观察").click();
+    const calls=await p.evaluate(()=>window.__registryCalls);
+    assert.equal(calls.filter(c=>c.cmd==="registration_observation_baseline").length,2);
+    assert.equal(calls.filter(c=>c.cmd==="registration_observation_after").length,2);
+    assert.ok(calls.some(c=>c.cmd==="registration_observation_status"));
+    assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+  }finally{await p.close();}
+});

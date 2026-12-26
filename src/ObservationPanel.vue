@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { demo, chooseObservationRoot, beginObservation, finishObservation, cancelObservation, activeObservation, observationHistory, chooseInstaller, launchSelectedInstaller, installerPoll, type InstallObservationSummary, type InstallerCandidate, type InstallerLaunchAudit } from "./model";
+import { demo, chooseObservationRoot, beginObservation, finishObservation, cancelObservation, activeObservation, observationHistory, chooseInstaller, launchSelectedInstaller, installerPoll, registrationObservationStatus, captureRegistrationBaseline, captureRegistrationAfter, type RegistrationObservationSummary, type InstallObservationSummary, type InstallerCandidate, type InstallerLaunchAudit } from "./model";
 const selected = ref<string | null>(null);
 const active = ref<InstallObservationSummary | null>(null);
 const history = ref<InstallObservationSummary[]>([]);
 const candidate = ref<InstallerCandidate | null>(null);
 const audit = ref<InstallerLaunchAudit | null>(null);
+const registration = ref<RegistrationObservationSummary | null>(null);
 const busy = ref(false);
 const error = ref("");
 const labels = { pending: "观察中", completed: "观察完成", failed: "观察失败", cancelled: "已取消" };
@@ -36,6 +37,7 @@ async function refresh() {
     if (active.value) {
       selected.value = active.value.root_display;
       audit.value = await installerPoll();
+      registration.value = await registrationObservationStatus();
     }
     history.value = await observationHistory();
   });
@@ -44,13 +46,13 @@ async function choose() {
   await run(async () => { const root = await chooseObservationRoot(); if (root !== null) selected.value = root; });
 }
 async function begin() {
-  await run(async () => { candidate.value = null; audit.value = null; active.value = await beginObservation(); selected.value = active.value.root_display; history.value = await observationHistory(); });
+  await run(async () => { candidate.value = null; audit.value = null; registration.value = null; active.value = await beginObservation(); selected.value = active.value.root_display; history.value = await observationHistory(); });
 }
 async function finish() {
-  await run(async () => { const result = await finishObservation(); active.value = null; candidate.value = null; audit.value = null; if (result.status === "failed") error.value = result.reason || "观察失败"; history.value = await observationHistory(); });
+  await run(async () => { const result = await finishObservation(); active.value = null; candidate.value = null; audit.value = null; registration.value = null; if (result.status === "failed") error.value = result.reason || "观察失败"; history.value = await observationHistory(); });
 }
 async function cancel() {
-  await run(async () => { await cancelObservation(); active.value = null; candidate.value = null; audit.value = null; history.value = await observationHistory(); });
+  await run(async () => { await cancelObservation(); active.value = null; candidate.value = null; audit.value = null; registration.value = null; history.value = await observationHistory(); });
 }
 async function pickInstaller() {
   await run(async () => { const picked = await chooseInstaller(); if (picked !== null) candidate.value = picked; });
@@ -60,6 +62,12 @@ async function launch() {
 }
 async function poll() {
   await run(async () => { if (!active.value) return; audit.value = await installerPoll(); });
+}
+async function captureBaseline() {
+  await run(async () => { registration.value = await captureRegistrationBaseline(); });
+}
+async function captureAfter() {
+  await run(async () => { registration.value = await captureRegistrationAfter(); });
 }
 onMounted(refresh);
 </script>
@@ -101,6 +109,15 @@ onMounted(refresh);
       <template v-if="failedOf(audit)">
         <p class="warning">启动失败：{{ failedOf(audit)?.reason }}</p>
       </template>
+    </div>
+    <div v-if="active">
+      <h2>卸载登记观察（可选）</h2>
+      <p>原生确认后，只读采集 HKLM/HKCU 卸载登记的四个视图，将元数据保存在本地。不是全注册表扫描，也不证明安装器因果或资源归属。</p>
+      <button :disabled="demo || busy || !!registration || !!audit" @click="captureBaseline">采集登记基线</button>
+      <button :disabled="demo || busy || !registration || !!registration[2] || isHeld()" @click="captureAfter">采集后置登记</button>
+      <p v-if="registration">基线登记 {{ registration[1] }} 条 · {{ new Date(registration[0]*1000).toLocaleString() }}</p>
+      <p v-if="registration && !registration[2]">尚无后置登记，不能推断缺失或变化；请在确认安装结束后采集。</p>
+      <p v-if="registration?.[2]">后置登记 {{ registration[2][1] }} 条 · 新增 {{ registration[2][2] }} · 变化 {{ registration[2][3] }} · 缺失 {{ registration[2][4] }}</p>
     </div>
     <p v-if="busy">正在处理，请稍候…</p>
     <p v-if="error" role="alert" class="warning">{{ error }}</p>

@@ -193,6 +193,19 @@ export async function installerPoll(): Promise<InstallerLaunchAudit | null> {
   if (demo) return null;
   return invoke<InstallerLaunchAudit | null>("installer_poll");
 }
+export type RegistrationObservationSummary = [number, number, [number,number,number,number,number] | null];
+export async function registrationObservationStatus(): Promise<RegistrationObservationSummary | null> {
+  if (demo) return null;
+  return invoke<RegistrationObservationSummary | null>("registration_observation_status");
+}
+export async function captureRegistrationBaseline(): Promise<RegistrationObservationSummary> {
+  if (demo) throw new Error("演示模式不可扫描登记");
+  return invoke<RegistrationObservationSummary>("registration_observation_baseline");
+}
+export async function captureRegistrationAfter(): Promise<RegistrationObservationSummary> {
+  if (demo) throw new Error("演示模式不可扫描登记");
+  return invoke<RegistrationObservationSummary>("registration_observation_after");
+}
 export function size(k?: number | null) {
   if (k == null) return "未知";
   if (k < 1024) return k + " KB";

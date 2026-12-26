@@ -254,3 +254,9 @@ export const chooseMigrationReturnParent=()=>backupCommand<string|null>("migrati
 export const previewMigrationReturn=()=>backupCommand<MigrationPreview>("migration_return_preview");
 export const prepareMigrationReturn=()=>backupCommand<MigrationPrepared>("migration_return_prepare");
 export const commitMigrationReturn=()=>backupCommand<[string,string]>("migration_return_commit");
+export type BoundRoot={id:string;registration_id:string;app_name:string;root_display:string;approved_unix:number;shared:boolean};
+export type ManagedChangeCounts={created:number;changed:number;missing:number};
+export type ManagedObservation={root:BoundRoot;scans:number;last_unix:number|null;files:number;bytes:number;baseline:ManagedChangeCounts;previous:ManagedChangeCounts;examples:[string,"Created"|"MetadataChanged"|"Missing"][]};
+export async function managedList():Promise<ManagedObservation[]>{return demo?[]:invoke<ManagedObservation[]>("managed_list");}
+export async function attachManagedRoot(registrationId:string):Promise<BoundRoot|null>{if(demo)throw new Error("演示模式不能关联目录");return invoke<BoundRoot|null>("managed_attach",{registrationId});}
+export async function scanManagedRoot(rootId:string):Promise<ManagedObservation>{if(demo)throw new Error("演示模式不能观察文件");return invoke<ManagedObservation>("managed_scan",{rootId});}

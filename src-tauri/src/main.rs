@@ -8,6 +8,8 @@ mod quarantine_ui;
 #[cfg(windows)]
 mod migration_ui;
 #[cfg(windows)]
+mod managed_ui;
+#[cfg(windows)]
 #[tauri::command]
 async fn inventory() -> Result<appnest_core::inventory::Report, String> {
     tauri::async_runtime::spawn_blocking(appnest_core::windows::scan)
@@ -145,7 +147,10 @@ fn main() {
             migration_ui::migration_choose_return_parent,
             migration_ui::migration_return_preview,
             migration_ui::migration_return_prepare,
-            migration_ui::migration_return_commit
+            migration_ui::migration_return_commit,
+            managed_ui::managed_list,
+            managed_ui::managed_attach,
+            managed_ui::managed_scan
         ])
         .run(tauri::generate_context!())
         .expect("AppNest startup failed");

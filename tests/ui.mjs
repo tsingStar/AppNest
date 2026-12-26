@@ -642,3 +642,52 @@ test("migration demo cannot select actual roots",async()=>{
     }
   }finally{await p.close();}
 });
+test("managed app roots show durable association and baseline/previous differences without renderer paths",async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:830}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__managedCalls=[];
+    let root=null,scans=0;
+    const counts=(created,changed,missing)=>({created,changed,missing});
+    const app={name:"Fixture App",location:"",publisher:"Fixture",version:"1",kib:null,sources:["HKLM/64/fixture"],registration_id:"hklm/64/fixture"};
+    const summary=()=>({root,scans,last_unix:scans?100+scans:null,files:scans?2:0,bytes:scans?12:0,
+      baseline:scans>1?counts(1,1,0):counts(0,0,0),previous:scans>1?counts(1,1,0):counts(0,0,0),examples:scans>1?[["runtime.txt","Created"]]:[]});
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[app],warnings:[]};
+      window.__managedCalls.push({cmd,args});
+      if(cmd==="managed_list")return root?[summary()]:[];
+      if(cmd==="managed_attach"){
+        root={id:"fixture-root",registration_id:"hklm/64/fixture",app_name:"Fixture App",root_display:"D:\\fixture",approved_unix:100,shared:true};
+        return root;
+      }
+      if(cmd==="managed_scan"){scans++;return summary();}
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"资源追踪",exact:true}).click();
+    const b=name=>p.getByRole("button",{name,exact:true});
+    assert.ok(await b("选择并关联目录").isDisabled());
+    await p.locator("select").selectOption("hklm/64/fixture");
+    await b("选择并关联目录").click();
+    await p.getByText("跨应用目录重叠 · 默认保护",{exact:true}).waitFor();
+    await b("建立观察基线").click();
+    await p.getByText("观察 1 次 · 当前 2 个文件 · 12 字节",{exact:true}).waitFor();
+    await b("观察运行变化").click();
+    await p.getByText("runtime.txt — 新增",{exact:true}).waitFor();
+    await p.getByText("相对基线：新增 1 · 变化 1 · 缺失 0",{exact:true}).waitFor();
+    const calls=await p.evaluate(()=>window.__managedCalls);
+    assert.ok(calls.filter(c=>c.cmd==="managed_list").every(c=>Object.keys(c.args??{}).length===0));
+    assert.deepEqual(calls.filter(c=>c.cmd==="managed_attach")[0].args,{registrationId:"hklm/64/fixture"});
+    assert.ok(calls.filter(c=>c.cmd==="managed_scan").every(c=>c.args.rootId==="fixture-root"&&Object.keys(c.args).length===1));
+  }finally{await p.close();}
+});
+test("managed resources demo cannot associate files",async()=>{
+  const p=await pageFor();
+  try{
+    await p.locator("aside").getByRole("button",{name:"资源追踪",exact:true}).click();
+    assert.ok(await p.getByRole("button",{name:"选择并关联目录",exact:true}).isDisabled());
+    assert.ok(await p.getByRole("button",{name:"刷新关联",exact:true}).isDisabled());
+  }finally{await p.close();}
+});

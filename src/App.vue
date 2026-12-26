@@ -32,7 +32,8 @@ import ObservationPanel from "./ObservationPanel.vue";
 import BackupPanel from "./BackupPanel.vue";
 import QuarantinePanel from "./QuarantinePanel.vue";
 import MigrationPanel from "./MigrationPanel.vue";
-const page = ref<"inventory" | "observation" | "backup" | "quarantine" | "migration">("inventory"),
+import ManagedPanel from "./ManagedPanel.vue";
+const page = ref<"inventory" | "observation" | "backup" | "quarantine" | "migration" | "managed">("inventory"),
   data = ref<Report>({ apps: [], warnings: [] }),
   busy = ref(false),
   failed = ref(false),
@@ -91,6 +92,7 @@ async function capture() {
 function localDate(at: number) {
   return new Date(at * 1000).toLocaleString();
 }
+const managedRegistrationId=ref<string|null>(null);
 const sections = ["资源清单", "运行依赖", "快照预览", "迁移与迁回"];
 async function refresh() {
   busy.value = true;
@@ -118,6 +120,7 @@ function openObservation() {
 function openBackup(){page.value="backup";current.value=undefined;}
 function openQuarantine(){page.value="quarantine";current.value=undefined;}
 function openMigration(){page.value="migration";current.value=undefined;}
+function openManaged(a?:App){managedRegistrationId.value=a?.registration_id??null;page.value="managed";current.value=undefined;}
 const list = computed(() => {
   const arr = data.value.apps.filter(
     (a) =>
@@ -179,6 +182,9 @@ function hue(s: string) {
       >
         <component :is="icon" />{{ label }}
       </button>
+      <button v-else-if="label === '资源追踪'" :class="{ active: page === 'managed' }" @click="openManaged()">
+        <component :is="icon" />{{ label }}
+      </button>
       <button v-else-if="label === '数据迁移'" :class="{ active: page === 'migration' }" @click="openMigration">
         <component :is="icon" />{{ label }}
       </button>
@@ -202,6 +208,7 @@ function hue(s: string) {
     <BackupPanel v-else-if="page === 'backup'" />
     <QuarantinePanel v-else-if="page === 'quarantine'" />
     <MigrationPanel v-else-if="page === 'migration'" />
+    <ManagedPanel v-else-if="page === 'managed'" :apps="data.apps" :initial-registration-id="managedRegistrationId" />
     <template v-else-if="!current">
       <header>
         <h1>全部应用</h1>
@@ -336,6 +343,7 @@ function hue(s: string) {
           <b>应用快照</b>
           <p>尚未建立初始文件备份</p>
           <button @click="tab = '快照预览'"><Camera />查看快照预览</button>
+          <button @click="openManaged(current)">管理关联目录</button>
         </section>
       </div>
       <nav>

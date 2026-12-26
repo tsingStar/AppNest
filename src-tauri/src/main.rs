@@ -97,6 +97,9 @@ async fn registration_snapshot_history(
 }
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os().skip(1).any(|arg|arg=="--self-check"){
+        std::process::exit(if appnest_core::offline_self_check().is_ok(){0}else{1});
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(install_observation::ObservationUiState::default())

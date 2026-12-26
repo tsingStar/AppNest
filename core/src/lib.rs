@@ -126,3 +126,18 @@ pub mod migration_release;
 pub mod managed_path;
 #[cfg(windows)]
 pub mod managed_candidates;
+/// Offline diagnostic for the linked Windows executable. No filesystem reads,
+/// real registry, network, program launch, or writes; SQLite is memory-only.
+#[cfg(windows)]
+pub fn offline_self_check()->Result<(),String>{
+    let store=storage::Store::open(rusqlite::Connection::open_in_memory().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    if !store.managed_root_summaries().map_err(|e|e.to_string())?.is_empty(){
+        return Err("fresh in-memory database unexpectedly contains associations".into());
+    }
+    let manifest=backup_manifest::BackupManifest::new("self-check".into(),1,"synthetic".into(),Vec::new(),1,1024)?;
+    if manifest.validate(1,1024)?!=0{return Err("empty backup manifest validation failed".into());}
+    Ok(())
+}
+#[cfg(all(test,windows))]
+#[test]
+fn offline_diagnostic_works(){offline_self_check().unwrap();}

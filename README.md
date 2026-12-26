@@ -1,27 +1,58 @@
-# AppNest
+# AppNest · 应用归巢
 
-Windows 11 x64 普通 Win32 应用的资源管理器。保留原有安装路径和启动方式。当前版本只读查询卸载登记信息，不提供强制沙箱，也无法保证发现每个程序或还原其状态。
+Windows 11 x64 普通 Win32 应用的安全资源管理器（0.1 内测版）。保留原有安装路径和启动方式，采用 Rust、Tauri 2、Vue 3 和本地 SQLite。它不是虚拟机、强制沙箱或全系统拦截驱动。
+
+## 能力
+
+| 模块 | 当前支持 |
+|---|---|
+| 应用清单 | 只读查询 HKLM/HKCU 的四个卸载登记视图、稳定登记标识及元数据快照 |
+| 托管安装 | 原生选定已存在的观察范围和安装 EXE，记录目录前后变化、可选卸载登记证据、直接父进程启动与退出审计 |
+| 关联资源 | 明确关联应用目录；有限登记/常见数据目录建议；首次基线与最近观察的新增、变化、缺失，跨应用重叠默认保护 |
+| 快照与恢复 | 普通文件 SHA-256 内容备份、完整性校验、还原新目录；原位置预览、恢复缺失和确认精确冲突替换，保留旧件及审计 |
+| 卸载与回收站 | 明确选定官方 EXE 的受控直接启动；逐个确认的普通文件同卷可恢复隔离，不处理未选或未知资源 |
+| 数据迁移 | 明确选定普通 NTFS 数据目录，安全完整克隆、权限/内容/目录结构复核、保留旧件后切换 Junction；迁回当前实时数据 |
+| 释放空间 | 仅在另一 NTFS 卷独立归档旧副本并核验后，经额外确认精确释放旧件；实时目标、原链接、未知文件及归档始终保留 |
+
+## 安全边界
+
+- 不是自动追踪软件全系统活动的产品：目录观察仅覆盖明确选择的范围，注册表只涉及卸载登记，未实现驱动级捕获、全进程树追踪、服务/计划任务全量归因或自动识别所有关联数据。
+- 库、缓存、用户文件等不会因名称匹配或观察变化而判为独占资源。未知或共享资源不能自动清理。隔离或释放文件也不能覆盖用户未选数据。
+- 安装/卸载器只能由用户明确选择并通过原生确认，直接以当前用户权限执行 EXE，无 shell、任意参数或自动提权；SHA 只是变化检测，不是发行者认证。父进程退出码 0 不证明安装或卸载完成。
+- 普通文件内容备份及迁移有明确条目/字节限额（最多 20,000 项和 4 GiB），受控恢复/回收站另有文件数量限制。迁移拒绝链接、硬链接、命名流及不支持的属性；尽量保持普通权限、目录结构和修改时间，不宣称保持 SACL、创建/访问时间或所有 NTFS 元数据。旧盘空间释放前必须另卷独立归档。
+- 所有文件操作要求明确原生选择、操作确认、路径与内容再核验。不保证全树原子操作或恶意并发路径替换下的完全隔离。请先关闭相关程序，并保留独立备份。
+- 对含未知额外文件的还原并非无条件完整重置；共享资源与系统组件默认保护。
 
 ## 开发与运行
 
-在项目根目录执行。建议 Node.js 22.12+ 或 24、npm、稳定版 Rust。Windows 桌面开发还需要 x64 MSVC 工具链、Visual Studio C++ 桌面开发组件、Windows SDK 和 WebView2 Runtime。使用普通用户即可。
+需要 Node.js 22.12+ 或 24、npm、稳定版 Rust、Windows x64 MSVC 工具链、Visual Studio C++ 桌面开发组件、Windows SDK、WebView2 Runtime。以普通用户运行。
 
-```sh
+```powershell
 npm ci
 npm run tauri dev
 ```
 
-桌面命令自动启动 Vite，保持 1420 端口空闲。执行 `npm run tauri build -- --no-bundle` 构建本地程序，预期输出为 `target/release/appnest.exe`。本版本不生成安装器。窗口使用系统标题栏和原生最小化、最大化、关闭按钮。
+桌面命令自动启动 Vite，保持 1420 端口空闲。浏览器仅演示：`npm run dev`，访问 http://localhost:1420 。非 Windows 仅支持前端演示及可移植核心测试。
 
-在浏览器单独运行 `npm run dev`，访问 http://localhost:1420 。所有浏览器及非 Windows 预览都使用有明确标记的演示数据。Linux 和 macOS 仅支持前端演示及核心测试。
+## 构建 Windows 包
+
+可将 Rust 工具链和项目 target、TEMP、TMP、npm 缓存放在非系统盘。Tauri 的 `bundle.useLocalToolsDir` 已开启，NSIS 构建工具缓存落在项目构建目录，避免大额系统盘写入。
+
+```powershell
+npm run tauri -- build --bundles nsis -- --locked
+# 只生成可执行文件、不打包
+npm run tauri -- build --no-bundle -- --locked
+```
+
+完整包预期为 `target/release/bundle/nsis/AppNest_0.1.0_x64-setup.exe`，程序为 `target/release/appnest.exe`。默认普通用户安装；如选用非系统盘请在安装向导选择合适目录。本项目不包含签名证书；开发构建为未签名内测包。
 
 ## 验证
 
-```sh
-cargo test --workspace --locked
+```powershell
+cargo test --locked -p appnest-core
+cargo check --locked -p appnest
 npm run build
-npx playwright install chromium
 npm test
 ```
 
-已有 Chromium 可设置 CHROMIUM_PATH 为浏览器可执行文件的绝对路径，跳过 Playwright 下载。界面测试启动独立 Vite 实例，用 Chromium 操作演示页、模拟部分查询失败及 IPC 失败。Rust 测试使用内存或临时 SQLite 数据库。详见 [架构](ARCHITECTURE.md) 和 [Windows 验收](WINDOWS.md)。
+已有 Chromium 或 Edge 可设置 CHROMIUM_PATH 为其可执行文件绝对路径，跳过浏览器下载。Windows 二进制支持 `--self-check`，仅运行纯数据/内存 SQLite 自检并返回退出码，不启动界面、不访问实际注册表或文件。Rust 合成测试与浏览器模拟 IPC 不代表隔离 VM 的真实跨卷、应用安装卸载或 GUI 验收。详见 [架构](ARCHITECTURE.md)、[Windows 验收](WINDOWS.md)、[路线图](ROADMAP.md)。

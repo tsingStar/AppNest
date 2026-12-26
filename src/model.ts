@@ -351,3 +351,13 @@ export async function finalizeInterruptedRuntimeWatch(sessionId:string):Promise<
   if(demo)throw new Error("演示模式不能结案观察历史");
   return invoke<boolean>("managed_runtime_finalize_interrupted",{sessionId});
 }
+
+export type InstallRegistrationCandidate={registration_id:string;sources:string[];name:string;publisher:string;version:string;location:string};
+export async function installRegistrationCandidates(operationId:string):Promise<InstallRegistrationCandidate[]>{
+  if(demo)return [];
+  return invoke<InstallRegistrationCandidate[]>("registration_install_candidates",{operationId});
+}
+export async function attachInstallRegistrationCandidate(operationId:string,registrationId:string):Promise<BoundRoot|null>{
+  if(demo)throw new Error("演示模式不能关联实际目录");
+  return invoke<BoundRoot|null>("registration_attach_install_candidate",{operationId,registrationId});
+}

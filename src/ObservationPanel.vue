@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { demo, chooseObservationRoot, beginObservation, finishObservation, cancelObservation, activeObservation, observationHistory, chooseInstaller, launchSelectedInstaller, installerPoll, registrationObservationStatus, captureRegistrationBaseline, captureRegistrationAfter, type RegistrationObservationSummary, type InstallObservationSummary, type InstallerCandidate, type InstallerLaunchAudit } from "./model";
+import { demo, chooseObservationRoot, beginObservation, finishObservation, cancelObservation, activeObservation, observationHistory, chooseInstaller, launchSelectedInstaller, installerPoll, registrationObservationStatus, captureRegistrationBaseline, captureRegistrationAfter, installRegistrationCandidates, attachInstallRegistrationCandidate, type InstallRegistrationCandidate, type RegistrationObservationSummary, type InstallObservationSummary, type InstallerCandidate, type InstallerLaunchAudit } from "./model";
 const selected = ref<string | null>(null);
 const active = ref<InstallObservationSummary | null>(null);
 const history = ref<InstallObservationSummary[]>([]);
@@ -9,6 +9,7 @@ const audit = ref<InstallerLaunchAudit | null>(null);
 const registration = ref<RegistrationObservationSummary | null>(null);
 const busy = ref(false);
 const error = ref("");
+const installCandidates=ref<InstallRegistrationCandidate[]>([]),candidateSession=ref<string|null>(null),associationNotice=ref('');
 const labels = { pending: "观察中", completed: "观察完成", failed: "观察失败", cancelled: "已取消" };
 function runningOf(a: InstallerLaunchAudit) {
   const o = a.outcome;
@@ -32,6 +33,7 @@ async function run(action: () => Promise<void>) {
   try { await action(); } catch (e) { error.value = String(e); } finally { busy.value = false; }
 }
 async function refresh() {
+  candidateSession.value=null;installCandidates.value=[];
   await run(async () => {
     active.value = await activeObservation();
     if (active.value) {
@@ -46,6 +48,7 @@ async function choose() {
   await run(async () => { const root = await chooseObservationRoot(); if (root !== null) selected.value = root; });
 }
 async function begin() {
+  candidateSession.value=null;installCandidates.value=[];associationNotice.value='';
   await run(async () => { candidate.value = null; audit.value = null; registration.value = null; active.value = await beginObservation(); selected.value = active.value.root_display; history.value = await observationHistory(); });
 }
 async function finish() {
@@ -68,6 +71,21 @@ async function captureBaseline() {
 }
 async function captureAfter() {
   await run(async () => { registration.value = await captureRegistrationAfter(); });
+}
+async function listInstallCandidates(entry:InstallObservationSummary){
+  await run(async()=>{
+    candidateSession.value=null;installCandidates.value=[];associationNotice.value="";
+    installCandidates.value=await installRegistrationCandidates(entry.operation_id);
+    candidateSession.value=entry.operation_id;
+  });
+}
+async function associateInstallCandidate(c:InstallRegistrationCandidate){
+  await run(async()=>{
+    const operation=candidateSession.value;if(!operation)return;
+    candidateSession.value=null;installCandidates.value=[];associationNotice.value="";
+    const result=await attachInstallRegistrationCandidate(operation,c.registration_id);
+    associationNotice.value=result?"已建立应用目录关联。可在资源追踪中继续观察或建立内容基线。":"已取消关联；如需重试，请重新查找登记候选。";
+  });
 }
 onMounted(refresh);
 </script>
@@ -125,11 +143,22 @@ onMounted(refresh);
   <section>
     <h2>观察审计历史</h2>
     <p>重启前未完成的记录仍保留，但当前版本不会自动继续旧会话。</p>
+    <p v-if="associationNotice">{{ associationNotice }}</p>
     <p v-if="!history.length">暂无观察记录</p>
     <div v-for="entry in history" :key="entry.operation_id">
       <b>{{ labels[entry.status] }}</b> · {{ new Date(entry.started_unix * 1000).toLocaleString() }}
       <p>{{ entry.root_display }}</p>
       <p v-if="entry.status === 'completed'">新增 {{ entry.created }} · 元数据变化 {{ entry.metadata_changed }} · 缺失 {{ entry.missing }}</p>
+      <button v-if="entry.status==='completed'" :disabled="demo||busy||!!active" @click="listInstallCandidates(entry)">查找新增登记候选</button>
+      <div v-if="candidateSession===entry.operation_id">
+        <p>只显示前后证据完整且当前仍一致的新增登记，不证明安装因果或资源独占。</p>
+        <p v-if="!installCandidates.length">没有符合条件的新增登记候选</p>
+        <div v-for="c in installCandidates" :key="c.registration_id">
+          <b>{{c.name}} {{c.version}}</b><p>{{c.publisher}} · {{c.location || '未登记安装位置'}}</p>
+          <p>{{c.sources.join(' · ')}}</p>
+          <button :disabled="demo||busy||!!active" @click="associateInstallCandidate(c)">关联原观察目录</button>
+        </div>
+      </div>
       <p v-if="entry.reason">{{ entry.reason }}</p>
     </div>
   </section>

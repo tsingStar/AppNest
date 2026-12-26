@@ -1163,3 +1163,39 @@ test("expired interrupted watch requires explicit native finalization and preser
     assert.equal(calls.filter(c=>c.cmd==="managed_runtime_forget").length,0);
   }finally{await p.close();}
 });
+
+
+test("completed install candidate association passes only evidence IDs and consumes preview",async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  try{
+    await p.addInitScript(()=>{
+      window.isTauri=true;window.__installCandidateCalls=[];
+      const history=[{operation_id:"install-history",registration_id:null,root_display:"D:\\fixture",status:"completed",started_unix:1700000000,finished_unix:1700000020,created:2,metadata_changed:1,missing:0,reason:null}];
+      const candidate={registration_id:"hkcu/64/new-app",sources:["hkcu/64/new-app"],name:"New Fixture",publisher:"Fixture Vendor",version:"1",location:"D:\\fixture"};
+      let cancel=true;
+      window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        window.__installCandidateCalls.push({cmd,args});
+        if(cmd==="inventory")return{apps:[],warnings:[]};
+        if(cmd==="observation_active")return null;
+        if(cmd==="observation_history")return history;
+        if(cmd==="registration_install_candidates")return[candidate];
+        if(cmd==="registration_attach_install_candidate"){
+          if(cancel){cancel=false;return null;}
+          return {id:"root-1",registration_id:candidate.registration_id,app_name:candidate.name,root_display:history[0].root_display,approved_unix:1700000030,shared:false};
+        }
+        throw Error("unexpected "+cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"托管安装",exact:true}).click();
+    const list=p.getByRole("button",{name:"查找新增登记候选",exact:true});await list.waitFor();
+    assert.equal((await p.evaluate(()=>window.__installCandidateCalls)).filter(c=>c.cmd.includes("registration_install_candidates")).length,0);
+    await list.click();await p.getByText("New Fixture 1",{exact:true}).waitFor();
+    const attach=p.getByRole("button",{name:"关联原观察目录",exact:true});
+    await attach.click();await p.getByText(/已取消关联/).waitFor();assert.equal(await attach.count(),0);
+    await list.click();await attach.click();await p.getByText(/已建立应用目录关联/).waitFor();
+    const calls=await p.evaluate(()=>window.__installCandidateCalls);
+    assert.deepEqual(calls.filter(c=>c.cmd==="registration_install_candidates").map(c=>c.args),[{operationId:"install-history"},{operationId:"install-history"}]);
+    assert.deepEqual(calls.filter(c=>c.cmd==="registration_attach_install_candidate").map(c=>c.args),[{operationId:"install-history",registrationId:"hkcu/64/new-app"},{operationId:"install-history",registrationId:"hkcu/64/new-app"}]);
+  }finally{await p.close();}
+});

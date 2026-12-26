@@ -19,12 +19,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use appnest_core::installation::InstallObservationSummary;
+use appnest_core::installation::{InstallObservationSummary,InstallOutcome};
 use appnest_core::installer::{launch_installer, InstallerCandidate, InstallerLaunchAudit, InstallerProcess, LaunchOutcome};
 use appnest_core::installation_flow::{
     begin_observation, finish_observation, ObservationScope,
 };
-use appnest_core::registration_observation::{diff_evidence, RegistryEvidence, RegistryChangeKind, MAX_REGISTRY_ENTRIES};
+use appnest_core::registration_observation::{diff_evidence, RegistryEvidence, RegistryChangeKind, MAX_REGISTRY_ENTRIES,InstallRegistrationCandidate,newly_registered_candidates};
 use appnest_core::storage::Store;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -46,6 +46,7 @@ struct Selection {
     selected_installer: Option<InstallerCandidate>,
     active_process: Option<TrackedProcess>,
     launch_failure: Option<(i64, String)>,
+    install_candidates:Option<(String,Vec<InstallRegistrationCandidate>)>,
 }
 
 struct TrackedProcess {
@@ -191,6 +192,7 @@ pub async fn observation_begin(app: AppHandle) -> Result<InstallObservationSumma
         let summary = session.summary();
         selection.selected_installer = None;
         selection.active_id = Some(operation_id);
+        selection.install_candidates=None;
         Ok(summary)
     })
     .await
@@ -500,4 +502,49 @@ pub async fn registration_observation_baseline(app: AppHandle) -> Result<Registr
 #[tauri::command]
 pub async fn registration_observation_after(app: AppHandle) -> Result<RegistrationSummary,String> {
     tauri::async_runtime::spawn_blocking(move || capture_registration(&app,true)).await.map_err(|e|e.to_string())?
+}
+
+// Candidate evidence never authorizes access or implies installer causality.
+fn read_install_candidates(store:&Store,operation_id:&str)->Result<(std::path::PathBuf,appnest_core::inventory::Report,Vec<InstallRegistrationCandidate>),String>{
+    let session=store.installation_observation(operation_id).map_err(|e|e.to_string())?.ok_or("观察记录不存在")?;
+    if !matches!(session.outcome,InstallOutcome::Completed{..}){return Err("仅可查看已完成的观察".into());}
+    let (_,before,after)=store.registration_evidence(operation_id).map_err(|e|e.to_string())?.ok_or("没有安装前登记证据")?;
+    let (_,after)=after.ok_or("没有安装后登记证据")?;
+    let raw=appnest_core::windows::scan_raw_bounded(MAX_REGISTRY_ENTRIES)?;
+    let (report,mut candidates)=newly_registered_candidates(&before,&after,raw)?;
+    if let Some(bound)=session.registration_id.as_ref(){candidates.retain(|c|&c.registration_id==bound);}
+    Ok((session.baseline.root,report,candidates))
+}
+
+#[tauri::command]
+pub async fn registration_install_candidates(app:AppHandle,operation_id:String)->Result<Vec<InstallRegistrationCandidate>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<ObservationUiState>();let mut selection=lock_selection(&state)?;
+        selection.install_candidates=None;
+        if selection.active_id.is_some(){return Err("先结束当前安装观察".into());}
+        let (_,_,candidates)=read_install_candidates(&open_store(&app,false)?,&operation_id)?;
+        selection.install_candidates=Some((operation_id,candidates.clone()));
+        Ok(candidates)
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn registration_attach_install_candidate(app:AppHandle,operation_id:String,registration_id:String)->Result<Option<appnest_core::managed_resources::BoundRoot>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<ObservationUiState>();let mut selection=lock_selection(&state)?;
+        let (preview_id,preview)=selection.install_candidates.take().ok_or("请先刷新安装登记候选")?;
+        if selection.active_id.is_some()||preview_id!=operation_id{return Err("观察上下文已变化，请刷新候选".into());}
+        let registration_id=super::canonical_registration_id(&registration_id)?;
+        let expected=preview.iter().find(|c|c.registration_id==registration_id).ok_or("未预览此登记候选")?;
+        let mut store=open_store(&app,false)?;
+        let (observed,_,current)=read_install_candidates(&store,&operation_id)?;
+        if !current.contains(expected){return Err("登记候选已变化，请刷新".into());}
+        let Some(picked)=app.dialog().file().set_title("选择与原观察完全相同的应用专用目录").blocking_pick_folder()else{return Ok(None);};
+        let root=appnest_core::managed_path::validate_managed_root(&picked.into_path().map_err(|e|e.to_string())?)?;
+        if root!=observed{return Err("所选目录与原观察目录不一致".into());}
+        if !app.dialog().message(format!("建立明确选择的应用与原观察目录的本地关联。新增登记仅是时间上的观察线索，不证明安装程序造成变化、目录独占或初始备份完成；不会扫描、移动或删除文件。\n\n应用：{} {}\n发布者：{}\n登记：{}\n目录：{}\n\n确认建立关联？",expected.name,expected.version,expected.publisher,expected.registration_id,root.display())).title("AppNest 安装后关联目录").buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel).blocking_show(){return Ok(None);}
+        let (fresh_root,report,fresh)=read_install_candidates(&store,&operation_id)?;
+        if fresh_root!=root||!fresh.contains(expected){return Err("确认期间观察或登记变化，请刷新候选".into());}
+        store.attach_managed_root(&report,&registration_id,&next_operation_id()?,&root,unix_now()?).map(Some).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
 }

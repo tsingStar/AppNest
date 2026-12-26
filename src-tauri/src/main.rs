@@ -160,6 +160,8 @@ fn main() {
             install_observation::registration_observation_status,
             install_observation::registration_observation_baseline,
             install_observation::registration_observation_after,
+            install_observation::registration_install_candidates,
+            install_observation::registration_attach_install_candidate,
             backup_ui::app_baseline_history,
             backup_ui::app_baseline_capture,
             backup_ui::app_baseline_select,

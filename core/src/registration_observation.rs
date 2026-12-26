@@ -274,6 +274,155 @@ pub fn diff_evidence(
     Ok(changes)
 }
 
+/// Hard upper bound on the number of wholly-new registration candidates
+/// returned by one observation.
+pub const MAX_INSTALL_CANDIDATES: usize = 100;
+
+/// One registration observed as wholly new between two registry evidence maps.
+///
+/// This is an observation only. It does not assert installer causality, current
+/// installation, exclusive registry ownership, or that any source belongs to a
+/// particular application. `sources` are canonical lowercase `hive/view/key`
+/// strings sorted deterministically, and `registration_id` is the smallest of
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallRegistrationCandidate {
+    pub registration_id: String,
+    pub sources: Vec<String>,
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub location: String,
+}
+
+fn validate_candidate_text(label: &str, value: &str, max: usize) -> Result<(), String> {
+    check_len(label, value, max)?;
+    if value.chars().any(char::is_control) {
+        return Err(format!("{label} must not contain control characters"));
+    }
+    Ok(())
+}
+
+/// Finds registrations that are wholly new between `before` and `after`, using
+/// a freshly collected *raw* current report as the normalized association
+/// target.
+///
+/// Both evidence maps and the raw current report are validated before the
+/// current report is normalized, so warnings, ambiguous raw groups, duplicate
+/// canonical keys, invalid metadata, and oversized inputs fail closed rather
+/// than producing partial results. After normalization every app is inspected
+/// as a whole: the app is skipped if any of its canonical sources existed
+/// before, if any source is absent from `after`, or if any per-source current
+/// metadata differs from the corresponding `after` metadata. Only registrations
+/// that are new in every source, unchanged, and still present become
+/// candidates.
+///
+/// Candidate display fields and sources must be bounded and free of control
+/// characters. Candidates are sorted by registration id, capped at
+/// [`MAX_INSTALL_CANDIDATES`], and ambiguous duplicate ids are rejected. The
+/// normalized current report is returned alongside the candidates for later
+/// safe association. This function performs no registry or filesystem access
+/// and infers no causality or ownership.
+pub fn newly_registered_candidates(
+    before: &RegistryEvidence,
+    after: &RegistryEvidence,
+    mut raw_current: Report,
+) -> Result<(Report, Vec<InstallRegistrationCandidate>), String> {
+    before.validate()?;
+    after.validate()?;
+    let current = RegistryEvidence::from_raw_report(&raw_current, MAX_REGISTRY_ENTRIES)?;
+
+    // Normalize the complete post-observation evidence too. Refuse a group
+    // whose views have changed since that observation, even if one of its
+    // remaining sources still matches exactly.
+    let mut after_report=Report{apps:after.entries.iter().map(|(key,m)|crate::inventory::App{
+        name:m.name.clone(),publisher:m.publisher.clone(),version:m.version.clone(),location:m.location.clone(),kib:m.kib,sources:vec![key.clone()]
+    }).collect(),warnings:Vec::new()};
+    after_report.normalize();
+    let mut after_groups=BTreeMap::new();
+    for app in after_report.apps{
+        let mut sources=app.sources;
+        sources.sort();
+        let id=sources.first().ok_or("missing post-observation registration identity")?.clone();
+        if after_groups.insert(id,sources).is_some(){return Err("ambiguous post-observation registration identity".into());}
+    }
+    raw_current.normalize();
+
+    let mut candidates: Vec<InstallRegistrationCandidate> = Vec::new();
+
+    for app in &raw_current.apps {
+        let mut sources = Vec::with_capacity(app.sources.len());
+        for source in &app.sources {
+            sources.push(canonical_key(source)?);
+        }
+        sources.sort();
+        sources.dedup();
+
+        if sources.is_empty() {
+            continue;
+        }
+
+        if after_groups.get(&sources[0])!=Some(&sources){continue;}
+
+        // Any preexisting source disqualifies the whole group: a partially
+        // preexisting registration is not wholly new.
+        if sources.iter().any(|key| before.entries.contains_key(key)) {
+            continue;
+        }
+
+        let unchanged = sources.iter().all(|key| {
+            match (current.entries.get(key), after.entries.get(key)) {
+                (Some(observed), Some(expected)) => observed == expected,
+                _ => false,
+            }
+        });
+        if !unchanged {
+            // Changed metadata or a source missing from the later observation
+            // is never a new registration.
+            continue;
+        }
+
+        validate_candidate_text("registration name", &app.name, MAX_NAME_LEN)?;
+        validate_candidate_text("registration publisher", &app.publisher, MAX_PUBLISHER_LEN)?;
+        validate_candidate_text("registration version", &app.version, MAX_VERSION_LEN)?;
+        validate_candidate_text("registration location", &app.location, MAX_LOCATION_LEN)?;
+        for key in &sources {
+            validate_candidate_text("canonical registry key", key, MAX_REGISTRY_KEY_LEN)?;
+        }
+
+        candidates.push(InstallRegistrationCandidate {
+            registration_id: sources[0].clone(),
+            sources,
+            name: app.name.clone(),
+            publisher: app.publisher.clone(),
+            version: app.version.clone(),
+            location: app.location.clone(),
+        });
+    }
+
+    candidates.sort_by(|left, right| {
+        left.registration_id
+            .cmp(&right.registration_id)
+            .then_with(|| left.sources.cmp(&right.sources))
+    });
+
+    if candidates
+        .windows(2)
+        .any(|pair| pair[0].registration_id == pair[1].registration_id)
+    {
+        return Err("ambiguous new registrations share a registration id".to_string());
+    }
+
+    if candidates.len() > MAX_INSTALL_CANDIDATES {
+        return Err(format!(
+            "new registration candidates exceed the limit of {MAX_INSTALL_CANDIDATES}: {} found",
+            candidates.len()
+        ));
+    }
+
+    Ok((raw_current, candidates))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +443,17 @@ mod tests {
         Report {
             apps,
             warnings: Vec::new(),
+        }
+    }
+
+    fn evidence(apps: Vec<App>) -> RegistryEvidence {
+        RegistryEvidence::from_raw_report(&raw_report(apps), MAX_REGISTRY_ENTRIES)
+            .expect("valid raw evidence")
+    }
+
+    fn empty_evidence() -> RegistryEvidence {
+        RegistryEvidence {
+            entries: BTreeMap::new(),
         }
     }
 
@@ -523,5 +683,162 @@ mod tests {
         let error = diff_evidence(&RegistryEvidence { entries: BTreeMap::new() }, &invalid)
             .expect_err("empty metadata names must be rejected");
         assert!(error.contains("name"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn returns_only_wholly_new_registrations() {
+        let before = evidence(vec![app("Preexisting", "HKLM/64/Software/Preexisting")]);
+
+        let mut established_after = app("Established", "HKLM/64/Software/Established");
+        established_after.version = "2.0.0".to_string();
+        let after = evidence(vec![
+            app("Preexisting", "HKLM/64/Software/Preexisting"),
+            established_after,
+            app("Brand", "HKCU/32/Software/Brand"),
+        ]);
+
+        let current = raw_report(vec![
+            app("Preexisting", "HKLM/64/Software/Preexisting"),
+            app("Established", "HKLM/64/Software/Established"),
+            app("Brand", "HKCU/32/Software/Brand"),
+            app("Vanished", "HKLM/64/Software/Vanished"),
+        ]);
+
+        let (normalized, candidates) =
+            newly_registered_candidates(&before, &after, current).expect("valid observation");
+
+        assert_eq!(normalized.apps.len(), 4, "the normalized report is returned");
+        assert_eq!(candidates.len(), 1, "only the wholly new app is a candidate");
+        let candidate = &candidates[0];
+        assert_eq!(candidate.registration_id, "hkcu/32/software/brand");
+        assert_eq!(
+            candidate.sources,
+            vec!["hkcu/32/software/brand".to_string()]
+        );
+        assert_eq!(candidate.name, "Brand");
+        assert_eq!(candidate.publisher, "Example Publisher");
+        assert_eq!(candidate.version, "1.2.3");
+        assert_eq!(candidate.location, r"C:\Synthetic\App");
+    }
+
+    #[test]
+    fn merges_multiple_views_and_skips_partially_preexisting_groups() {
+        let before = evidence(vec![app("Partial", "HKLM/64/Software/Partial")]);
+        let after = evidence(vec![
+            app("Merged", "HKLM/32/Software/Merged"),
+            app("Merged", "HKLM/64/Software/Merged"),
+            app("Partial", "HKLM/32/Software/Partial"),
+            app("Partial", "HKLM/64/Software/Partial"),
+        ]);
+        let current = raw_report(vec![
+            app("Merged", "HKLM/32/Software/Merged"),
+            app("Merged", "HKLM/64/Software/Merged"),
+            app("Partial", "HKLM/32/Software/Partial"),
+            app("Partial", "HKLM/64/Software/Partial"),
+        ]);
+
+        let (normalized, candidates) =
+            newly_registered_candidates(&before, &after, current).expect("valid observation");
+
+        assert_eq!(
+            normalized.apps.len(),
+            2,
+            "two views of the same app must normalize into one"
+        );
+        assert_eq!(
+            candidates.len(),
+            1,
+            "a group with any preexisting source must be skipped"
+        );
+        assert_eq!(
+            candidates[0].sources,
+            vec![
+                "hklm/32/software/merged".to_string(),
+                "hklm/64/software/merged".to_string(),
+            ],
+            "multi-view sources must be canonical and sorted"
+        );
+        assert_eq!(candidates[0].registration_id, "hklm/32/software/merged");
+        assert_eq!(candidates[0].sources[0], candidates[0].registration_id);
+    }
+
+    #[test]
+    fn rejects_warning_or_ambiguous_raw_reports_and_skips_stale_metadata() {
+        let empty = empty_evidence();
+        let after = evidence(vec![app("Fresh", "HKLM/64/Software/Fresh")]);
+
+        let mut warned = raw_report(vec![app("Fresh", "HKLM/64/Software/Fresh")]);
+        warned.warnings.push("synthetic warning".to_string());
+        let error = newly_registered_candidates(&empty, &after, warned)
+            .err().expect("warnings must be rejected");
+        assert!(error.contains("warning"), "unexpected error: {error}");
+
+        let mut ambiguous = app("Fresh", "HKLM/64/Software/Fresh");
+        ambiguous
+            .sources
+            .push("HKCU/32/Software/Fresh".to_string());
+        let error = newly_registered_candidates(&empty, &after, raw_report(vec![ambiguous]))
+            .err().expect("multi-source raw reports must be rejected");
+        assert!(error.contains("exactly one"), "unexpected error: {error}");
+
+        let (_normalized, candidates) = newly_registered_candidates(
+            &empty,
+            &after,
+            raw_report(vec![app("Fresh", "HKLM/64/Software/Fresh")]),
+        )
+        .expect("matching metadata is a candidate");
+        assert_eq!(candidates.len(), 1);
+
+        let mut stale_after = app("Fresh", "HKLM/64/Software/Fresh");
+        stale_after.version = "3.0.0".to_string();
+        let (normalized, candidates) = newly_registered_candidates(
+            &empty,
+            &evidence(vec![stale_after]),
+            raw_report(vec![app("Fresh", "HKLM/64/Software/Fresh")]),
+        )
+        .expect("stale metadata is skipped, not an error");
+        assert!(
+            candidates.is_empty(),
+            "metadata that no longer matches the later observation must be skipped"
+        );
+        assert_eq!(normalized.apps[0].version, "1.2.3");
+    }
+
+    #[test]
+    fn rejects_control_characters_in_candidate_fields_and_sources() {
+        let empty = empty_evidence();
+
+        let mut tainted_after = app("Tainted", "HKLM/64/Software/Tainted");
+        tainted_after.publisher = "Bad\u{7}Publisher".to_string();
+        let after = evidence(vec![tainted_after]);
+        let mut tainted_current = app("Tainted", "HKLM/64/Software/Tainted");
+        tainted_current.publisher = "Bad\u{7}Publisher".to_string();
+        let error = newly_registered_candidates(&empty, &after, raw_report(vec![tainted_current]))
+            .err().expect("control characters in display fields must be rejected");
+        assert!(error.contains("control"), "unexpected error: {error}");
+
+        let tainted_source = "HKLM/64/Software/Tainted\u{1}Key";
+        let after = evidence(vec![app("Tainted", tainted_source)]);
+        let error = newly_registered_candidates(
+            &empty,
+            &after,
+            raw_report(vec![app("Tainted", tainted_source)]),
+        )
+        .err().expect("control characters in sources must be rejected");
+        assert!(error.contains("control"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn excludes_groups_that_lost_a_view_after_observation(){
+        let before=evidence(vec![app("Partial","HKLM/64/Software/Partial")]);
+        let after=evidence(vec![app("Partial","HKLM/32/Software/Partial"),app("Partial","HKLM/64/Software/Partial"),app("New","HKLM/32/Software/New"),app("New","HKLM/64/Software/New")]);
+        let (_,candidates)=newly_registered_candidates(&before,&after,raw_report(vec![app("Partial","HKLM/32/Software/Partial"),app("New","HKLM/32/Software/New")])).unwrap();
+        assert!(candidates.is_empty());
+    }
+
+    #[test]
+    fn fails_closed_when_wholly_new_candidate_limit_exceeded(){
+        let make=|| (0..=MAX_INSTALL_CANDIDATES).map(|i| app(&format!("App{i}"),&format!("HKCU/64/Test/App{i}"))).collect::<Vec<_>>();
+        assert!(newly_registered_candidates(&empty_evidence(),&evidence(make()),raw_report(make())).is_err());
     }
 }

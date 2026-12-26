@@ -367,3 +367,9 @@ export async function probeAppServiceClues(registrationId:string):Promise<Servic
   if(demo)throw new Error("演示模式不读取实际服务登记");
   return invoke<ServiceClueReport>("app_service_clues",{registrationId});
 }
+
+export type TaskClueReport={supported:boolean;root_display:string;matches:{name:string;image:string}[];matched_total:number;scanned:number;folders:number;unavailable:number;truncated:boolean;reason:string|null};
+export async function probeAppTaskClues(registrationId:string):Promise<TaskClueReport>{
+  if(demo)throw new Error("演示模式不读取实际计划任务");
+  return invoke<TaskClueReport>("app_task_clues",{registrationId});
+}

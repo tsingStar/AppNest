@@ -41,6 +41,16 @@ async fn app_service_clues(registration_id:String)->Result<appnest_core::service
     }).await.map_err(|e|e.to_string())?
 }
 #[cfg(windows)]
+#[tauri::command]
+async fn app_task_clues(registration_id:String)->Result<appnest_core::task_clues::TaskClueReport,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let id=canonical_registration_id(&registration_id)?;
+        let report=appnest_core::windows::scan();
+        let selected=report.app_by_registration_id(&id).map_err(|e|e.to_string())?;
+        appnest_core::task_clues::probe_task_clues(&selected.location)
+    }).await.map_err(|e|e.to_string())?
+}
+#[cfg(windows)]
 fn database_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
     app.path()
@@ -157,6 +167,7 @@ fn main() {
             inventory,
             app_runtime_probe,
             app_service_clues,
+            app_task_clues,
             registration_snapshot_capture,
             registration_snapshot_history,
             install_observation::observation_choose_root,

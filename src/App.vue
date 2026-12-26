@@ -27,6 +27,8 @@ import {
   probeAppRuntime,
   probeAppServiceClues,
   type ServiceClueReport,
+  probeAppTaskClues,
+  type TaskClueReport,
   type ApplicationProcessProbe,
   type Report,
   type App,
@@ -101,8 +103,9 @@ function localDate(at: number) {
 }
 const runtimeProbe=ref<ApplicationProcessProbe|null>(null),runtimeBusy=ref(false),runtimeError=ref("");
 const serviceClues=ref<ServiceClueReport|null>(null),serviceBusy=ref(false),serviceError=ref("");
+const taskClues=ref<TaskClueReport|null>(null),taskBusy=ref(false),taskError=ref("");
 let runtimeEpoch=0;
-watch(current,()=>{runtimeEpoch++;runtimeProbe.value=null;runtimeBusy.value=false;runtimeError.value="";serviceClues.value=null;serviceBusy.value=false;serviceError.value="";});
+watch(current,()=>{runtimeEpoch++;runtimeProbe.value=null;runtimeBusy.value=false;runtimeError.value="";serviceClues.value=null;serviceBusy.value=false;serviceError.value="";taskClues.value=null;taskBusy.value=false;taskError.value="";});
 async function checkRuntime(){
   const a=current.value,epoch=runtimeEpoch;
   if(!a?.registration_id||demo||runtimeBusy.value)return;
@@ -118,6 +121,14 @@ async function checkServiceClues(){
   try{const r=await probeAppServiceClues(a.registration_id);if(epoch===runtimeEpoch&&current.value===a)serviceClues.value=r;}
   catch(e){if(epoch===runtimeEpoch)serviceError.value=String(e);}
   finally{if(epoch===runtimeEpoch)serviceBusy.value=false;}
+}
+async function checkTaskClues(){
+  const a=current.value,epoch=runtimeEpoch;
+  if(!a?.registration_id||demo||taskBusy.value)return;
+  tab.value="运行依赖";taskClues.value=null;taskBusy.value=true;taskError.value="";
+  try{const r=await probeAppTaskClues(a.registration_id);if(epoch===runtimeEpoch&&current.value===a)taskClues.value=r;}
+  catch(e){if(epoch===runtimeEpoch)taskError.value=String(e);}
+  finally{if(epoch===runtimeEpoch)taskBusy.value=false;}
 }
 function serviceStartLabel(v:number|null){return v===2?"自动":v===3?"按需":v===4?"已禁用":v===0?"引导":v===1?"系统":"未知";}
 const managedRegistrationId=ref<string|null>(null);
@@ -499,6 +510,21 @@ function hue(s: string) {
               <p>检查 {{serviceClues.scanned}} 项 · 不可确认 {{serviceClues.unavailable}} · {{serviceClues.truncated?"达到扫描上限":"本次枚举结束"}}</p>
               <p v-if="serviceClues.matched_total>serviceClues.matches.length">仅显示 {{serviceClues.matches.length}} 项匹配线索。</p>
               <p v-for="r in serviceClues.matches" :key="r.name">{{r.name}} · {{serviceStartLabel(r.start_type)}} · {{r.shared_process?"共享进程线索":"独立进程配置"}} · 保护<br/>{{r.image}}</p>
+            </template>
+          </div>
+        </section>
+        <section v-if="tab === '运行依赖'">
+          <header><h2>关联计划任务线索</h2><button :disabled="demo||taskBusy||!current.registration_id" @click="checkTaskClues">检查关联计划任务</button></header>
+          <p>仅只读匹配当前登记安装目录中的明确执行程序路径，不读取参数、用户身份、触发器或完整配置，不执行、禁用或删除任务。所有线索默认保护。</p>
+          <p v-if="taskBusy">正在检查计划任务…</p><p v-if="taskError" class="warning">{{taskError}}</p>
+          <div v-if="taskClues">
+            <p v-if="!taskClues.supported">{{taskClues.reason}}</p>
+            <template v-else>
+              <p v-if="taskClues.matched_total">发现 {{taskClues.matched_total}} 项计划任务路径线索（默认保护）</p>
+              <p v-else>未找到明确路径线索，不代表没有关联计划任务。</p>
+              <p>检查 {{taskClues.scanned}} 项 · {{taskClues.folders}} 个文件夹 · 不可确认 {{taskClues.unavailable}} · {{taskClues.truncated?"达到扫描上限":"本次枚举结束"}}</p>
+              <p v-if="taskClues.matched_total>taskClues.matches.length">仅显示 {{taskClues.matches.length}} 项匹配线索。</p>
+              <p v-for="r in taskClues.matches" :key="r.name">{{r.name}} · 保护<br/>{{r.image}}</p>
             </template>
           </div>
         </section>

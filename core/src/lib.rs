@@ -32,6 +32,8 @@ pub mod process_probe;
 #[cfg(windows)]
 pub mod service_clues;
 #[cfg(windows)]
+pub mod task_clues;
+#[cfg(windows)]
 pub mod residual_cleanup;
 
 use serde::{Deserialize, Serialize};

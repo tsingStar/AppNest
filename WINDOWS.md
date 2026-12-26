@@ -113,3 +113,7 @@ wix build -arch x64 -b fixtures -pdbtype none fixtures\acceptance_fixture_msi.wx
 ## 关联服务只读线索
 
 134 项 Windows 核心串行、34 项模拟 UI、MSVC cargo check 与 Vue/Vite build 通过。新增五项纯解析/范围/类型/注册值边界测试及一项实际 Windows 服务登记只读探测（D盘新建独立合成空目录，无匹配，未输出其他服务或更改系统）。模拟界面仅明确点击后查询，显示保护线索，不调用任何服务控制。此源码尚未打包，实际正向服务夹具验收仍需隔离 VM。
+
+## 关联计划任务只读线索
+
+138 项 Windows 核心串行、34 项模拟 UI、Windows MSVC cargo check 与 Vue/Vite build 通过。新增三项路径解析/边界匹配测试和一项实际本机 Task Scheduler COM 只读探测（D 盘独立合成空目录，无匹配；未输出其他计划任务、未创建/执行/修改任务）。模拟界面验证显式点击后才读取，并仅传当前登记 ID；冷启动首屏等待扩至60秒后全套通过。所有线索默认保护，无法访问/间接执行或扫描上限不代表无关联。此源码尚未打包，实际正向登记夹具需隔离 VM。

@@ -2,16 +2,16 @@
 import { computed,onMounted,ref } from "vue";
 import { demo,chooseBackupSource,chooseBackupVault,chooseBackupCapture,chooseRestoreDestination,
   createContentBackup,verifyContentBackup,restoreContentBackup,chooseOriginalTarget,previewOriginalRestore,restoreMissing,prepareConflictRestore,commitConflictRestore,type OriginalRestorePreview,type ContentBackupSummary,managedList,appBaselineHistory,captureAppBaseline,selectAppBaseline,type App,type AppContentBaseline,type ManagedObservation,applyBoundReset,type BoundResetOutcome } from "./model";
-const props=defineProps<{app?:App}>();
+const props=defineProps<{app?:App;preferredRootId?:string}>();
 const emit=defineEmits<{manage:[]}>();
 const registrationId=computed(()=>props.app?.registration_id||"");
-const roots=ref<ManagedObservation[]>([]),baselines=ref<AppContentBaseline[]>([]),rootId=ref(""),boundCapture=ref("");
+const roots=ref<ManagedObservation[]>([]),baselines=ref<AppContentBaseline[]>([]),rootId=ref(props.preferredRootId||""),boundCapture=ref("");
 const eligible=computed(()=>roots.value.filter(r=>r.root.registration_id===registrationId.value&&!r.root.shared));
 async function refreshBaselines(){
   if(!registrationId.value)return;
   const [all,history]=await Promise.all([managedList(),appBaselineHistory(registrationId.value)]);
   roots.value=all;baselines.value=history;
-  if(!eligible.value.some(r=>r.root.id===rootId.value))rootId.value=eligible.value[0]?.root.id||"";
+  if(!eligible.value.some(r=>r.root.id===rootId.value))rootId.value=props.preferredRootId?"":eligible.value[0]?.root.id||"";
 }
 async function captureBaseline(){await run(async()=>{
   if(!registrationId.value||!rootId.value)return;
@@ -71,6 +71,7 @@ async function commitConflicts(){await run(async()=>{prepared.value=null;conflic
       </select>
       <button class="blue" :disabled="demo||busy||!rootId" @click="captureBaseline">建立应用内容基线</button>
     </header>
+    <p v-if="preferredRootId && !eligible.some(r=>r.root.id===preferredRootId)" class="warning">刚关联的目录不再可用于内容基线，请重新核对目录或共享状态，不自动选择其他目录。</p>
     <p v-if="!eligible.length">没有可选择的非共享关联目录。先关联确切的应用目录，未知数据不自动清理。</p>
     <p v-if="!baselines.length">暂无应用内容基线记录。</p>
     <div v-for="row in baselines" :key="row.capture_id">

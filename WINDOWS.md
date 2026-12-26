@@ -103,3 +103,8 @@ wix build -arch x64 -b fixtures -pdbtype none fixtures\acceptance_fixture_msi.wx
 ```
 
 仅供可丢弃隔离 VM 使用，真实 GUI、跨盘和 MSI 卸载验证仍待 VM；不声明已完整验收真实业务。D 盘构建和缓存，C 盘检查约 8.77GiB。
+
+
+## 0.1.4 后续源码：安装后内容基线向导
+
+128 项核心串行、34 项模拟 UI、Windows cargo check 及前端构建通过。模拟验证重新查当前登记、准确优先选中刚关联目录、目录消失不自动切换且不触发实际备份。尚未重新打包；真实业务原生对话框需隔离 VM。

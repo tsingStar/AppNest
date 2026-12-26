@@ -28,6 +28,7 @@ import {
   type ApplicationProcessProbe,
   type Report,
   type App,
+  type BoundRoot,
   type SnapshotRow,
 } from "./model";
 import ObservationPanel from "./ObservationPanel.vue";
@@ -109,6 +110,9 @@ async function checkRuntime(){
 }
 const managedRegistrationId=ref<string|null>(null);
 const workflowApp=ref<App>();
+const workflowRootId=ref(''),installGuideError=ref('');
+let installGuideEpoch=0;
+watch(page,()=>{installGuideEpoch++;installGuideError.value='';});
 const workflowAuditId=ref("");
 const sections = ["资源清单", "运行依赖", "快照预览", "迁移与迁回"];
 async function refresh() {
@@ -136,7 +140,17 @@ function openObservation() {
   page.value = "observation";
   current.value = undefined;
 }
-function openBackup(a?:App){workflowApp.value=a;page.value="backup";current.value=undefined;}
+function openBackup(a?:App,preferredRootId=""){workflowApp.value=a;workflowRootId.value=preferredRootId;page.value="backup";current.value=undefined;}
+async function openInstallBaseline(root:BoundRoot){
+  if(demo||page.value!=="observation"||root.shared||!root.registration_id||!root.id)return;
+  const epoch=++installGuideEpoch;installGuideError.value="";
+  try{
+    const report=await load();if(epoch!==installGuideEpoch||page.value!=="observation")return;
+    const matches=report.apps.filter(a=>a.registration_id===root.registration_id);
+    if(matches.length!==1||matches[0].name!==root.app_name){throw new Error("当前登记身份已变化，请重新核对应用及目录。");}
+    data.value=report;openBackup(matches[0],root.id);
+  }catch(e){if(epoch===installGuideEpoch&&page.value==="observation")installGuideError.value=String(e);}
+}
 function openQuarantine(a?:App,auditId=""){workflowApp.value=a;workflowAuditId.value=auditId;page.value="quarantine";current.value=undefined;}
 function openMigration(){workflowApp.value=undefined;page.value="migration";current.value=undefined;}
 function openManaged(a?:App){workflowApp.value=undefined;managedRegistrationId.value=a?.registration_id??null;page.value="managed";current.value=undefined;}
@@ -233,14 +247,15 @@ function hue(s: string) {
     </div>
     <section v-if="workflowApp && (page === 'backup' || page === 'quarantine')">
       <button class="back" @click="open(workflowApp)"><ChevronLeft />返回应用详情</button>
-      <h2>{{ page === "backup" ? "重置向导" : "卸载向导" }} · {{ workflowApp.name }}</h2>
+      <h2>{{ page === "backup" ? (workflowRootId ? "安装后内容基线向导" : "重置向导") : "卸载向导" }} · {{ workflowApp.name }}</h2>
       <p>登记安装路径：{{ workflowApp.location || "未知" }}</p>
       <p v-if="page === 'backup'">恢复初始状态需要此前创建的文件内容备份。使用关联目录的内容基线可直接定位并验证备份和原位置；没有初始备份则无法重置到初始状态。元数据快照不能代替文件备份。</p>
       <p v-else>请先备份必要数据并关闭应用，优先识别登记中的普通卸载器 EXE 或正规 Windows Installer 产品，确认启动并等待退出；不支持的参数命令或特殊产品可打开 Windows 已安装应用设置，或手动选择可信 EXE。卸载完成后，可明确选择残留文件进行隔离。</p>
       <p>应用名称和登记路径仅供核对，文件范围须在原生对话框中独立选择、核验并确认；不会自动清除未知数据。</p>
     </section>
-    <ObservationPanel v-if="page === 'observation'" />
-    <BackupPanel v-else-if="page === 'backup'" :key="workflowApp?.registration_id || 'manual'" :app="workflowApp" @manage="openManaged(workflowApp)" />
+    <p v-if="page === 'observation' && installGuideError" class="warning" role="alert">{{ installGuideError }}</p>
+    <ObservationPanel v-if="page === 'observation'" @baseline="openInstallBaseline" />
+    <BackupPanel v-else-if="page === 'backup'" :key="(workflowApp?.registration_id || 'manual')+workflowRootId" :app="workflowApp" :preferred-root-id="workflowRootId" @manage="openManaged(workflowApp)" />
     <QuarantinePanel v-else-if="page === 'quarantine'" :key="workflowAuditId || workflowApp?.registration_id || 'manual'" :app="workflowApp" :audit-id="workflowAuditId" />
     <MigrationPanel v-else-if="page === 'migration'" />
     <ManagedPanel v-else-if="page === 'managed'" :apps="data.apps" :initial-registration-id="managedRegistrationId" />

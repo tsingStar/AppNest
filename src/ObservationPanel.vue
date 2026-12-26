@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { demo, chooseObservationRoot, beginObservation, finishObservation, cancelObservation, activeObservation, observationHistory, chooseInstaller, launchSelectedInstaller, installerPoll, registrationObservationStatus, captureRegistrationBaseline, captureRegistrationAfter, installRegistrationCandidates, attachInstallRegistrationCandidate, type InstallRegistrationCandidate, type RegistrationObservationSummary, type InstallObservationSummary, type InstallerCandidate, type InstallerLaunchAudit } from "./model";
+import { demo, chooseObservationRoot, beginObservation, finishObservation, cancelObservation, activeObservation, observationHistory, chooseInstaller, launchSelectedInstaller, installerPoll, registrationObservationStatus, captureRegistrationBaseline, captureRegistrationAfter, installRegistrationCandidates, attachInstallRegistrationCandidate, type InstallRegistrationCandidate, type BoundRoot, type RegistrationObservationSummary, type InstallObservationSummary, type InstallerCandidate, type InstallerLaunchAudit } from "./model";
+const emit=defineEmits<{baseline:[root:BoundRoot]}>();
+const associatedRoot=ref<BoundRoot|null>(null);
 const selected = ref<string | null>(null);
 const active = ref<InstallObservationSummary | null>(null);
 const history = ref<InstallObservationSummary[]>([]);
@@ -48,7 +50,7 @@ async function choose() {
   await run(async () => { const root = await chooseObservationRoot(); if (root !== null) selected.value = root; });
 }
 async function begin() {
-  candidateSession.value=null;installCandidates.value=[];associationNotice.value='';
+  candidateSession.value=null;installCandidates.value=[];associatedRoot.value=null;associationNotice.value='';
   await run(async () => { candidate.value = null; audit.value = null; registration.value = null; active.value = await beginObservation(); selected.value = active.value.root_display; history.value = await observationHistory(); });
 }
 async function finish() {
@@ -74,7 +76,7 @@ async function captureAfter() {
 }
 async function listInstallCandidates(entry:InstallObservationSummary){
   await run(async()=>{
-    candidateSession.value=null;installCandidates.value=[];associationNotice.value="";
+    candidateSession.value=null;installCandidates.value=[];associatedRoot.value=null;associationNotice.value="";
     installCandidates.value=await installRegistrationCandidates(entry.operation_id);
     candidateSession.value=entry.operation_id;
   });
@@ -82,8 +84,9 @@ async function listInstallCandidates(entry:InstallObservationSummary){
 async function associateInstallCandidate(c:InstallRegistrationCandidate){
   await run(async()=>{
     const operation=candidateSession.value;if(!operation)return;
-    candidateSession.value=null;installCandidates.value=[];associationNotice.value="";
+    candidateSession.value=null;installCandidates.value=[];associatedRoot.value=null;associationNotice.value="";
     const result=await attachInstallRegistrationCandidate(operation,c.registration_id);
+    associatedRoot.value=result;
     associationNotice.value=result?"已建立应用目录关联。可在资源追踪中继续观察或建立内容基线。":"已取消关联；如需重试，请重新查找登记候选。";
   });
 }
@@ -144,6 +147,8 @@ onMounted(refresh);
     <h2>观察审计历史</h2>
     <p>重启前未完成的记录仍保留，但当前版本不会自动继续旧会话。</p>
     <p v-if="associationNotice">{{ associationNotice }}</p>
+    <p v-if="associatedRoot?.shared" class="warning">关联目录存在跨应用共享线索，不能建立应用内容基线。</p>
+    <button v-if="associatedRoot&&!associatedRoot.shared" :disabled="demo||busy||!!active" @click="emit('baseline',associatedRoot)">前往建立安装后内容基线</button>
     <p v-if="!history.length">暂无观察记录</p>
     <div v-for="entry in history" :key="entry.operation_id">
       <b>{{ labels[entry.status] }}</b> · {{ new Date(entry.started_unix * 1000).toLocaleString() }}

@@ -1172,16 +1172,21 @@ test("completed install candidate association passes only evidence IDs and consu
       window.isTauri=true;window.__installCandidateCalls=[];
       const history=[{operation_id:"install-history",registration_id:null,root_display:"D:\\fixture",status:"completed",started_unix:1700000000,finished_unix:1700000020,created:2,metadata_changed:1,missing:0,reason:null}];
       const candidate={registration_id:"hkcu/64/new-app",sources:["hkcu/64/new-app"],name:"New Fixture",publisher:"Fixture Vendor",version:"1",location:"D:\\fixture"};
-      let cancel=true;
+      let cancel=true,associated=false;
+      const app={name:candidate.name,publisher:candidate.publisher,version:candidate.version,location:candidate.location,kib:null,sources:candidate.sources,registration_id:candidate.registration_id};
+      const zero={created:0,changed:0,missing:0};
+      const row=(id,path)=>({root:{id,registration_id:candidate.registration_id,app_name:candidate.name,root_display:path,approved_unix:1700000030,shared:false},scans:0,last_unix:null,files:0,bytes:0,baseline:zero,previous:zero,examples:[]});
       window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
         window.__installCandidateCalls.push({cmd,args});
-        if(cmd==="inventory")return{apps:[],warnings:[]};
+        if(cmd==="inventory")return{apps:associated?[app]:[],warnings:[]};
+        if(cmd==="managed_list")return window.__missingInstallRoot?[row("other-first","D:\\other")]:[row("other-first","D:\\other"),row("root-1","D:\\fixture")];
+        if(cmd==="app_baseline_history")return[];
         if(cmd==="observation_active")return null;
         if(cmd==="observation_history")return history;
         if(cmd==="registration_install_candidates")return[candidate];
         if(cmd==="registration_attach_install_candidate"){
           if(cancel){cancel=false;return null;}
-          return {id:"root-1",registration_id:candidate.registration_id,app_name:candidate.name,root_display:history[0].root_display,approved_unix:1700000030,shared:false};
+          associated=true;return {id:"root-1",registration_id:candidate.registration_id,app_name:candidate.name,root_display:history[0].root_display,approved_unix:1700000030,shared:false};
         }
         throw Error("unexpected "+cmd);
       }};
@@ -1197,5 +1202,16 @@ test("completed install candidate association passes only evidence IDs and consu
     const calls=await p.evaluate(()=>window.__installCandidateCalls);
     assert.deepEqual(calls.filter(c=>c.cmd==="registration_install_candidates").map(c=>c.args),[{operationId:"install-history"},{operationId:"install-history"}]);
     assert.deepEqual(calls.filter(c=>c.cmd==="registration_attach_install_candidate").map(c=>c.args),[{operationId:"install-history",registrationId:"hkcu/64/new-app"},{operationId:"install-history",registrationId:"hkcu/64/new-app"}]);
+    await p.getByRole("button",{name:"前往建立安装后内容基线",exact:true}).click();
+    await p.getByText("安装后内容基线向导 · New Fixture",{exact:true}).waitFor();
+    const select=p.locator("select").filter({has:p.locator('option[value="root-1"]')});
+    await select.locator('option[value="root-1"]').waitFor({state:"attached"});
+    assert.equal(await select.inputValue(),"root-1");
+    assert.ok(await p.getByRole("button",{name:"建立应用内容基线",exact:true}).isEnabled());
+    assert.equal((await p.evaluate(()=>window.__installCandidateCalls)).filter(c=>c.cmd==="app_baseline_capture").length,0);
+    await p.evaluate(()=>{window.__missingInstallRoot=true;});
+    await p.getByRole("button",{name:"刷新基线",exact:true}).click();
+    await p.getByText(/刚关联的目录不再可用于内容基线/).waitFor();
+    assert.ok(await p.getByRole("button",{name:"建立应用内容基线",exact:true}).isDisabled());
   }finally{await p.close();}
 });

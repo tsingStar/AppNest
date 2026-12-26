@@ -3,6 +3,7 @@ use crate::{
     installer::InstallerLaunchAudit,
     inventory::{RegistrationLookupError, Report},
     monitor::Observation,
+    registration_observation::RegistryEvidence,
     snapshot::Manifest,
     Resource,
 };
@@ -19,7 +20,8 @@ impl Store {
         db.execute_batch("CREATE TABLE IF NOT EXISTS inventory(app TEXT PRIMARY KEY, resources TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY,app TEXT NOT NULL,captured INTEGER NOT NULL,resources TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS install_observations(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS install_launches(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);")?;
+ CREATE TABLE IF NOT EXISTS install_launches(operation_id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,record TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS install_registration_evidence(operation_id TEXT PRIMARY KEY NOT NULL,baseline TEXT NOT NULL,baseline_unix INTEGER NOT NULL,after TEXT,after_unix INTEGER);")?;
         Ok(Self(db))
     }
     pub fn record(&self, app: &str, items: &[Resource]) -> Result<()> {
@@ -207,6 +209,7 @@ impl Store {
             return Err(format!("install observation {} is not pending", id).into());
         }
         apply(&mut session)?;
+        validate_registration_times(&tx, &session)?;
         let status = session.status();
         let record = serde_json::to_string(&session)?;
         let updated = tx.execute(
@@ -355,5 +358,114 @@ impl Store {
         }
         tx.commit()?;
         Ok(audit)
+    }
+}
+
+const MAX_REGISTRATION_JSON_BYTES: usize = 16 * 1024 * 1024;
+type RegistrationPair = (i64, RegistryEvidence, Option<(i64, RegistryEvidence)>);
+
+fn checked_evidence(value: &str) -> Result<RegistryEvidence> {
+    if value.len() > MAX_REGISTRATION_JSON_BYTES {
+        return Err("registration evidence exceeds storage limit".into());
+    }
+    let evidence: RegistryEvidence = serde_json::from_str(value)?;
+    evidence.validate()?;
+    Ok(evidence)
+}
+
+fn encode_evidence(evidence: &RegistryEvidence) -> Result<String> {
+    evidence.validate()?;
+    let value = serde_json::to_string(evidence)?;
+    if value.len() > MAX_REGISTRATION_JSON_BYTES {
+        return Err("registration evidence exceeds storage limit".into());
+    }
+    Ok(value)
+}
+
+fn registration_session(conn: &Connection, id: &str) -> Result<InstallSession> {
+    let (status, record): (String, String) = conn.query_row(
+        "SELECT status,record FROM install_observations WHERE operation_id=?1", [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let session: InstallSession = serde_json::from_str(&record)?;
+    session.validate()?;
+    if session.operation_id != id || session.status() != status {
+        return Err("inconsistent installation session".into());
+    }
+    Ok(session)
+}
+
+fn registration_pair(conn: &Connection, id: &str) -> Result<Option<RegistrationPair>> {
+    let row: Option<(i64, String, Option<i64>, Option<String>)> = conn.query_row(
+        "SELECT baseline_unix,baseline,after_unix,after FROM install_registration_evidence WHERE operation_id=?1",
+        [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    ).optional()?;
+    let Some((at, baseline, end, after)) = row else { return Ok(None); };
+    let after = match (end, after) {
+        (None, None) => None,
+        (Some(end), Some(value)) if end >= at => Some((end, checked_evidence(&value)?)),
+        _ => return Err("inconsistent registration evidence after record".into()),
+    };
+    Ok(Some((at, checked_evidence(&baseline)?, after)))
+}
+
+fn check_registration_times(session: &InstallSession, pair: &RegistrationPair) -> Result<()> {
+    let last = pair.2.as_ref().map(|(at, _)| *at).unwrap_or(pair.0);
+    if pair.0 < session.started_unix || session.summary().finished_unix.is_some_and(|end| end < last) {
+        return Err("registration evidence timestamps are outside installation observation".into());
+    }
+    Ok(())
+}
+
+fn validate_registration_times(conn: &Connection, session: &InstallSession) -> Result<()> {
+    if let Some(pair) = registration_pair(conn, &session.operation_id)? {
+        check_registration_times(session, &pair)?;
+    }
+    Ok(())
+}
+
+impl Store {
+    /// Store a read-only baseline for exactly one pending observation.
+    pub fn record_registration_baseline(&mut self, id: &str, at: i64, evidence: RegistryEvidence) -> Result<()> {
+        let value = encode_evidence(&evidence)?;
+        let tx = self.0.transaction()?;
+        let session = registration_session(&tx, id)?;
+        if session.status() != "pending" || at < session.started_unix {
+            return Err("registration baseline requires pending observation and valid timestamp".into());
+        }
+        tx.execute(
+            "INSERT INTO install_registration_evidence(operation_id,baseline,baseline_unix) VALUES(?1,?2,?3)",
+            params![id, &value, at],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record at most one subsequent complete evidence map, never overwrite.
+    pub fn record_registration_after(&mut self, id: &str, at: i64, evidence: RegistryEvidence) -> Result<()> {
+        let value = encode_evidence(&evidence)?;
+        let tx = self.0.transaction()?;
+        let session = registration_session(&tx, id)?;
+        let pair = registration_pair(&tx, id)?.ok_or("no registration baseline")?;
+        check_registration_times(&session, &pair)?;
+        if session.status() != "pending" || at < pair.0 || pair.2.is_some() {
+            return Err("registration after requires pending observation and uncompleted baseline".into());
+        }
+        if tx.execute("UPDATE install_registration_evidence SET after=?2,after_unix=?3 WHERE operation_id=?1 AND after IS NULL AND after_unix IS NULL", params![id, &value, at])? != 1 {
+            return Err("registration evidence after already recorded".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Historical evidence only: no causal or exclusive ownership assertion.
+    pub fn registration_evidence(&self, id: &str) -> Result<Option<RegistrationPair>> {
+        let tx = self.0.unchecked_transaction()?;
+        let pair = registration_pair(&tx, id)?;
+        if let Some(ref pair) = pair {
+            check_registration_times(&registration_session(&tx, id)?, pair)?;
+        }
+        tx.commit()?;
+        Ok(pair)
     }
 }

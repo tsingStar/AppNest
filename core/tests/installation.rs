@@ -328,3 +328,56 @@ fn durable_installer_launch_audit() {
     assert_eq!(store.installer_launch("launch-fail").unwrap(), Some(failed));
     assert_eq!(store.installer_launch("unknown").unwrap(), None);
 }
+
+#[test]
+fn durable_registration_evidence() {
+    use appnest_core::inventory::{App, Report};
+    use appnest_core::registration_observation::{diff_evidence, RegistryChangeKind, RegistryEvidence};
+    use appnest_core::storage::Store;
+    let evidence = |version: &str| RegistryEvidence::from_raw_report(&Report {
+        apps: vec![App {
+            name: "Fixture".into(), version: version.into(), sources: vec!["HKCU/64/Fixture".into()],
+            ..Default::default()
+        }],
+        warnings: vec![],
+    }, 10).unwrap();
+    let before = evidence("1.0");
+    let after = evidence("2.0");
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("registration.sqlite");
+    {
+        let mut store = Store::open_path(&db).unwrap();
+        for id in ["reg-one", "reg-cancel", "reg-terminal", "reg-corrupt"] {
+            store.begin_install_observation(id, None, 100, obs(&[])).unwrap();
+        }
+        store.cancel_install_observation("reg-terminal", 101, "cancelled").unwrap();
+        assert!(store.record_registration_baseline("unknown", 110, before.clone()).is_err());
+        assert!(store.record_registration_baseline("reg-terminal", 110, before.clone()).is_err());
+        assert!(store.record_registration_baseline("reg-one", 99, before.clone()).is_err());
+        assert!(store.record_registration_after("reg-one", 110, after.clone()).is_err());
+        store.record_registration_baseline("reg-one", 110, before.clone()).unwrap();
+        assert!(store.record_registration_baseline("reg-one", 111, after.clone()).is_err());
+        assert!(store.record_registration_after("reg-one", 109, after.clone()).is_err());
+        store.record_registration_after("reg-one", 120, after.clone()).unwrap();
+        assert!(store.record_registration_after("reg-one", 121, before.clone()).is_err());
+        assert!(store.complete_install_observation("reg-one", 119, obs(&[]), None).is_err());
+        store.complete_install_observation("reg-one", 130, obs(&[]), None).unwrap();
+        store.record_registration_baseline("reg-cancel", 110, before.clone()).unwrap();
+        store.cancel_install_observation("reg-cancel", 120, "cancelled").unwrap();
+        assert!(store.record_registration_after("reg-cancel", 121, after.clone()).is_err());
+        store.record_registration_baseline("reg-corrupt", 110, before.clone()).unwrap();
+    }
+    let store = Store::open_path(&db).unwrap();
+    let actual = store.registration_evidence("reg-one").unwrap().unwrap();
+    assert_eq!(actual, (110, before.clone(), Some((120, after.clone()))));
+    let changes = diff_evidence(&actual.1, &actual.2.unwrap().1).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, RegistryChangeKind::Changed);
+    assert_eq!(store.registration_evidence("reg-cancel").unwrap(), Some((110, before, None)));
+    assert!(store.registration_evidence("unknown").unwrap().is_none());
+    drop(store);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute("UPDATE install_registration_evidence SET baseline='invalid' WHERE operation_id='reg-corrupt'", []).unwrap();
+    drop(conn);
+    assert!(Store::open_path(&db).unwrap().registration_evidence("reg-corrupt").is_err());
+}

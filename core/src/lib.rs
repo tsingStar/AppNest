@@ -1,3 +1,4 @@
+pub mod backup_manifest;
 pub mod installation;
 pub mod installer;
 pub mod installation_flow;

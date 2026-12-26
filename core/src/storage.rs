@@ -25,6 +25,13 @@ impl Store {
         if self.0.execute("INSERT INTO snapshots(app,captured,resources) SELECT app,?2,resources FROM inventory WHERE app=?1",params![app,unix])?==0{return Err("missing inventory".into())}
         Ok(self.0.last_insert_rowid())
     }
+    pub fn snapshot_history(&self, app: &str) -> Result<Vec<(i64, i64)>> {
+        let mut q = self.0.prepare(
+            "SELECT id,captured FROM snapshots WHERE app=?1 ORDER BY captured DESC,id DESC",
+        )?;
+        let rows = q.query_map([app], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
     pub fn snapshot(&self, app: &str, id: i64) -> Result<Manifest> {
         let (captured_unix, json): (i64, String) = self.0.query_row(
             "SELECT captured,resources FROM snapshots WHERE id=?1 AND app=?2",

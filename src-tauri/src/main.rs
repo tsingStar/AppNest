@@ -103,6 +103,7 @@ fn main() {
         .manage(backup_ui::BackupUiState::default())
         .manage(quarantine_ui::QuarantineUiState::default())
         .manage(migration_ui::MigrationUiState::default())
+        .manage(managed_ui::ManagedSuggestionState::default())
         .invoke_handler(tauri::generate_handler![
             inventory,
             registration_snapshot_capture,
@@ -153,7 +154,9 @@ fn main() {
             migration_ui::migration_release_commit,
             managed_ui::managed_list,
             managed_ui::managed_attach,
-            managed_ui::managed_scan
+            managed_ui::managed_scan,
+            managed_ui::managed_suggest,
+            managed_ui::managed_attach_suggestion
         ])
         .run(tauri::generate_context!())
         .expect("AppNest startup failed");

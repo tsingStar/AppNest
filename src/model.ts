@@ -265,3 +265,6 @@ export type ReleaseReceipt=[number,number,string,string];
 export const previewOldRelease=()=>backupCommand<MigrationPreview>("migration_release_preview");
 export const prepareOldRelease=()=>backupCommand<ReleasePrepared>("migration_release_prepare");
 export const commitOldRelease=()=>backupCommand<ReleaseReceipt>("migration_release_commit");
+export type RootSuggestion={path_display:string;reason:string};
+export async function suggestManagedRoots(registrationId:string):Promise<RootSuggestion[]>{if(demo)return [];return invoke<RootSuggestion[]>("managed_suggest",{registrationId});}
+export async function attachManagedSuggestion(registrationId:string,index:number):Promise<BoundRoot|null>{if(demo)throw new Error("演示模式不能关联目录");return invoke<BoundRoot|null>("managed_attach_suggestion",{registrationId,index});}

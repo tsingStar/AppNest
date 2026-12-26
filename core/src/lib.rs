@@ -122,3 +122,7 @@ pub mod managed_resources;
 mod migration_release_io;
 #[cfg(windows)]
 pub mod migration_release;
+#[cfg(windows)]
+pub mod managed_path;
+#[cfg(windows)]
+pub mod managed_candidates;

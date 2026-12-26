@@ -4,7 +4,7 @@ use super::{Store,Result};
 use crate::{
     backup_manifest::validate_capture_id,inventory::Report,
     managed_resources::{BoundRoot,ChangeCounts,ObservationSummary,roots_overlap,summarize_changes},
-    migration_tree::validate_migration_source,monitor::{scan_directory,diff_observations,Observation},
+    managed_path::validate_managed_root,monitor::{scan_directory,diff_observations,Observation},
 };
 use rusqlite::{params,Connection,OptionalExtension};
 use std::path::{Path,PathBuf};
@@ -84,7 +84,7 @@ impl Store{
         if registration_id.chars().count()>1024||registration_id.chars().any(char::is_control){return Err("invalid registration identity".into());}
         let app_name:String=app.name.chars().filter(|c|!c.is_control()).take(256).collect();
         if app_name.trim().is_empty(){return Err("missing app display name".into());}
-        let root=validate_migration_source(root)?;
+        let root=validate_managed_root(root)?;
         let root_display=root.to_str().ok_or("non-Unicode managed root")?.to_owned();
         if root_display.encode_utf16().count()>1024{return Err("managed root path is too long".into());}
         let path_key=root_display.to_lowercase();
@@ -112,7 +112,7 @@ impl Store{
     pub fn capture_managed_root(&mut self,id:&str,approved_path:&Path,at:i64,max_entries:usize)->Result<ObservationSummary>{
         if max_entries==0||max_entries>MAX_ENTRIES{return Err("invalid managed scan cap".into());}
         let binding=get_binding(&self.0,id)?;
-        let root=validate_migration_source(approved_path)?;
+        let root=validate_managed_root(approved_path)?;
         if root!=PathBuf::from(&binding.root_display)||at<binding.approved_unix{return Err("managed scan path or time does not match approval".into());}
         let current=scan_directory(&root,max_entries)?;
         let encoded=encode_observation(&current)?;

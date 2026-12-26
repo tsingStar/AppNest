@@ -689,6 +689,7 @@ test("managed resources demo cannot associate files",async()=>{
     await p.locator("aside").getByRole("button",{name:"资源追踪",exact:true}).click();
     assert.ok(await p.getByRole("button",{name:"选择并关联目录",exact:true}).isDisabled());
     assert.ok(await p.getByRole("button",{name:"刷新关联",exact:true}).isDisabled());
+    assert.ok(await p.getByRole("button",{name:"查找可能的关联目录",exact:true}).isDisabled());
   }finally{await p.close();}
 });
 test("release requires independent archive and explicit native confirmation; cancellation consumes preview",async()=>{
@@ -732,5 +733,41 @@ test("release requires independent archive and explicit native confirmation; can
     assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
     assert.equal(calls.filter(c=>c.cmd==="migration_release_prepare").length,2);
     assert.equal(calls.filter(c=>c.cmd==="migration_release_commit").length,2);
+  }finally{await p.close();}
+});
+test("directory recommendations are app-bound hints and never accept renderer paths",async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:830}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__candidateCalls=[];
+    let attached=false;
+    const app=(name,id)=>({name,location:"",publisher:"Fixture",version:"1",kib:null,sources:[id],registration_id:id});
+    const root={id:"candidate-root",registration_id:"hklm/64/a",app_name:"App A",root_display:"D:\\fixture\\AppA",approved_unix:100,shared:false};
+    const zero={created:0,changed:0,missing:0};
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[app("App A","hklm/64/a"),app("App B","hkcu/32/b")],warnings:[]};
+      window.__candidateCalls.push({cmd,args});
+      if(cmd==="managed_list")return attached?[{root,scans:0,last_unix:null,files:0,bytes:0,baseline:zero,previous:zero,examples:[]}]:[];
+      if(cmd==="managed_suggest")return [{path_display:"D:\\fixture\\AppA",reason:"名称匹配（仅线索）"}];
+      if(cmd==="managed_attach_suggestion"){attached=true;return root;}
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"资源追踪",exact:true}).click();
+    const b=name=>p.getByRole("button",{name,exact:true});
+    await p.locator("select").selectOption("hklm/64/a");
+    await b("查找可能的关联目录").click();
+    await p.getByText(/名称匹配（仅线索）/).waitFor();
+    await p.locator("select").selectOption("hkcu/32/b");
+    assert.equal(await b("关联此建议目录").count(),0);
+    await p.locator("select").selectOption("hklm/64/a");
+    await b("查找可能的关联目录").click();
+    await b("关联此建议目录").click();
+    await p.getByText("已关联 · 归属未知",{exact:true}).waitFor();
+    const calls=await p.evaluate(()=>window.__candidateCalls);
+    assert.ok(calls.filter(c=>c.cmd==="managed_suggest").every(c=>Object.keys(c.args).length===1&&c.args.registrationId==="hklm/64/a"));
+    assert.deepEqual(calls.find(c=>c.cmd==="managed_attach_suggestion").args,{registrationId:"hklm/64/a",index:0});
   }finally{await p.close();}
 });

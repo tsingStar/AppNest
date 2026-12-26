@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import {computed,onMounted,ref} from "vue";
-import {demo,managedList,attachManagedRoot,scanManagedRoot,type App,type ManagedObservation} from "./model";
+import {computed,onMounted,ref,watch} from "vue";
+import {demo,managedList,attachManagedRoot,scanManagedRoot,suggestManagedRoots,attachManagedSuggestion,type RootSuggestion,type App,type ManagedObservation} from "./model";
 const props=defineProps<{apps:App[],initialRegistrationId?:string|null}>();
 const selected=ref(props.initialRegistrationId||"");
 const eligible=computed(()=>props.apps.filter(a=>!!a.registration_id));
 const rows=ref<ManagedObservation[]>([]),busy=ref(false),error=ref(""),notice=ref("");
+const suggestions=ref<RootSuggestion[]>([]),suggested=ref(false);
+watch(selected,()=>{suggestions.value=[];suggested.value=false;});
 const changeLabels={Created:"新增",MetadataChanged:"元数据变化",Missing:"缺失（保护）"};
 async function run(task:()=>Promise<void>){
   if(demo||busy.value)return;busy.value=true;error.value="";notice.value="";
@@ -20,6 +22,8 @@ async function scan(row:ManagedObservation){await run(async()=>{
   rows.value=rows.value.map(r=>r.root.id===current.root.id?current:r);
   notice.value="只读观察完成，文件保持不变。";
 });}
+async function suggest(){await run(async()=>{suggestions.value=[];suggested.value=false;suggestions.value=await suggestManagedRoots(selected.value);suggested.value=true;});}
+async function attachHint(index:number){await run(async()=>{const attached=await attachManagedSuggestion(selected.value,index);if(attached){rows.value=await managedList();notice.value="已确认关联建议目录。";}});}
 onMounted(()=>{if(!demo)void refresh();});
 </script>
 <template>
@@ -38,6 +42,10 @@ onMounted(()=>{if(!demo)void refresh();});
       </select>
     </label>
     <button class="blue" :disabled="demo||busy||!selected" @click="attach">选择并关联目录</button>
+    <button :disabled="demo||busy||!selected" @click="suggest">查找可能的关联目录</button>
+    <p>建议只检查登记安装位置、LocalAppData、AppData 和 ProgramData 中有限名称匹配的目录是否存在，不读取内容或遍历整个磁盘。</p>
+    <p v-if="suggested&&!suggestions.length">未发现符合的候选，请手动选择目录。</p>
+    <ul v-if="suggestions.length"><li v-for="(hint,index) in suggestions" :key="hint.path_display"><p>{{hint.path_display}} · {{hint.reason}}</p><button :disabled="demo||busy" @click="attachHint(index)">关联此建议目录</button></li></ul>
     <p>最多每应用10个、总50个目录。明确原生确认后仅存绑定；同应用重叠路径拒绝，跨应用重叠显示共享线索并默认保护。</p>
   </section>
   <p v-if="!rows.length">尚无关联目录。可从上方选择已登记应用并添加目录。</p>

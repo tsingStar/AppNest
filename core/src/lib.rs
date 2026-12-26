@@ -114,3 +114,5 @@ mod migration_security;
 pub mod migration_prepare;
 #[cfg(windows)]
 pub mod migration_commit;
+#[cfg(windows)]
+pub mod migration_return;

@@ -7,10 +7,11 @@ use crate::{
     junction_move::move_directory_no_replace,
     migration_prepare::PreparedMigration,migration_tree::observe_migration_tree,
 };
-use serde::Serialize;
+use serde::{Serialize,Deserialize};
 use std::{fs,io::{Read,ErrorKind},path::{Path,PathBuf}};
 
-#[derive(Debug,Clone,Serialize)]
+#[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MigrationCommitReceipt{
     pub operation_id:String,
     pub original:PathBuf,
@@ -25,7 +26,7 @@ fn missing(path:&Path)->Result<(),String>{
         Err(e)=>Err(e.to_string()),
     }
 }
-fn validate_prepared(p:&PreparedMigration,at:i64,max_entries:usize,max_bytes:u64)->Result<(),String>{
+pub(crate) fn validate_prepared(p:&PreparedMigration,at:i64,max_entries:usize,max_bytes:u64)->Result<(),String>{
     let audit=ntfs_directory(&p.audit)?;
     let source=ntfs_directory(&p.source)?;
     let data=ntfs_directory(&p.data)?;

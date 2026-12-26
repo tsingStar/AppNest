@@ -89,16 +89,31 @@ fn copy_one(source:&Path,data:&Path,entry:&BackupEntry,e:&MigrationEvidence)->Re
 /// Does not claim SACL, creation/access time or arbitrary metadata preservation.
 pub fn prepare_migration(source:&Path,destination_parent:&Path,id:&str,at:i64,preview:&MigrationEvidence,
     max_entries:usize,max_bytes:u64)->Result<PreparedMigration,String>{
-    validate_capture_id(id)?;
     let source=validate_migration_source(source)?;
     let destination_parent=ntfs_directory(destination_parent)?;
     disjoint_roots(&source,&destination_parent)?;
+    prepare_copy(&source,&destination_parent,id,at,preview,max_entries,max_bytes,false)
+}
+// Internal caller has verified the exact live Junction and explicit roots;
+// clone only to a newly named child, which may share the original parent.
+pub(crate) fn prepare_return_copy(source:&Path,destination_parent:&Path,id:&str,at:i64,preview:&MigrationEvidence,
+    max_entries:usize,max_bytes:u64)->Result<PreparedMigration,String>{
+    prepare_copy(source,destination_parent,id,at,preview,max_entries,max_bytes,true)
+}
+fn prepare_copy(source:&Path,destination_parent:&Path,id:&str,at:i64,preview:&MigrationEvidence,
+    max_entries:usize,max_bytes:u64,returning:bool)->Result<PreparedMigration,String>{
+    validate_capture_id(id)?;
+    let source=ntfs_directory(source)?;
+    let destination_parent=ntfs_directory(destination_parent)?;
+    let audit_name=if returning{format!("appnest-migration-return-{id}")}else{format!("appnest-migration-{id}")};
+    let audit_path=destination_parent.join(audit_name);
+    disjoint_roots(&source,&audit_path)?;
     let fresh=observe_migration_tree(&source,id,at,max_entries,max_bytes)?;
     if fresh.manifest.root_display!=preview.manifest.root_display||!fresh.same_layout(preview)||fresh.observation!=preview.observation{
         return Err("migration source changed since preview".into());
     }
     ensure_capacity(&destination_parent,&fresh.manifest)?;
-    let audit=destination_parent.join(format!("appnest-migration-{id}"));
+    let audit=audit_path;
     let audit=secure_new_directory(&source,&audit,expected_security(&fresh,"")?)?;
     let result=(||->Result<PathBuf,String>{
         let data=secure_new_directory(&source,&audit.join("data"),expected_security(&fresh,"")?)?;

@@ -7,6 +7,7 @@ use crate::{
     backup_manifest::{BackupManifest,validate_capture_id,MAX_BACKUP_ENTRIES,MAX_BACKUP_BYTES},
     backup_verify::verify_backup,
     inventory::{App,Report},
+    installer::{RegisteredUninstallApp,LaunchOutcome},
     managed_path::validate_managed_root,
     managed_resources::{BoundRoot,roots_overlap},
 };
@@ -233,5 +234,55 @@ impl Store{
         check_directories(&record,&root,&vault)?;
         if self.app_baseline_for_app(report,registration_id,id)?!=record{return Err("baseline changed during verification".into());}
         Ok(record)
+    }
+}
+
+impl Store{
+    /// Historical app identity from a persisted successful direct-parent exit.
+    /// This is NOT evidence of complete uninstallation or absence of keys.
+    pub fn historical_uninstall_app(&self,operation_id:&str)->Result<(RegisteredUninstallApp,i64)>{
+        validate_capture_id(operation_id)?;
+        let audit=self.uninstaller_launch(operation_id)?.ok_or("unknown uninstall audit")?;
+        if !matches!(audit.outcome,LaunchOutcome::Exited{exit_code:Some(0),succeeded:true,..}){
+            return Err("卸载器父进程尚无成功退出记录".into());
+        }
+        let app=audit.registered_app.ok_or("手动卸载记录未绑定应用身份")?;
+        app.validate()?;
+        if app.publisher.is_none()||app.location.is_none(){
+            return Err("早期审计缺少完整应用身份，请手动核对隔离".into());
+        }
+        Ok((app,audit.requested_unix))
+    }
+    fn historical_uninstall_report(&self,operation:&str)->Result<(Report,String,i64)>{
+        let (app,requested)=self.historical_uninstall_app(operation)?;
+        let id=app.registration_id.clone();
+        Ok((Report{apps:vec![App{name:app.app_name,publisher:app.publisher.ok_or("missing publisher")?,
+            version:app.version,location:app.location.ok_or("missing location")?,kib:None,sources:app.sources}],
+            warnings:Vec::new()},id,requested))
+    }
+    /// Display-only eligible pre-uninstall baseline metadata. Native caller
+    /// separately rechecks exact registry keys and obtains path approval.
+    pub fn uninstall_baseline_history(&self,operation:&str)->Result<Vec<AppContentBaseline>>{
+        let (report,id,requested)=self.historical_uninstall_report(operation)?;
+        let rows=self.app_baseline_history(&id)?;
+        Ok(rows.into_iter().filter(|r|r.captured_unix<=requested&&
+            self.app_baseline_for_app(&report,&id,&r.capture_id).is_ok()).collect())
+    }
+    pub fn uninstall_baseline_metadata(&self,operation:&str,capture_id:&str)->Result<AppContentBaseline>{
+        let (report,id,requested)=self.historical_uninstall_report(operation)?;
+        let record=self.app_baseline_for_app(&report,&id,capture_id)?;
+        if record.captured_unix>requested{return Err("基线创建时间晚于卸载尝试，拒绝关联".into());}
+        Ok(record)
+    }
+    /// Filesystem verification of a historical binding ONLY after trusted
+    /// caller confirms exact old registration absence and native paths.
+    pub fn verify_uninstall_baseline(&self,operation:&str,capture_id:&str)->Result<AppContentBaseline>{
+        let before=self.uninstall_baseline_metadata(operation,capture_id)?;
+        let (report,id,_)=self.historical_uninstall_report(operation)?;
+        let after=self.verify_app_baseline(&report,&id,capture_id)?;
+        if before!=after||self.uninstall_baseline_metadata(operation,capture_id)?!=after{
+            return Err("historical uninstall binding changed".into());
+        }
+        Ok(after)
     }
 }

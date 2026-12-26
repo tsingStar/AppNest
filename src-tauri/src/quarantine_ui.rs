@@ -6,8 +6,9 @@ use appnest_core::{
     quarantine::{quarantine_selected,validate_quarantine_roots},
     installer::{InstallerCandidate,InstallerLaunchAudit,InstallerProcess,LaunchOutcome,RegisteredUninstallApp,launch_installer},
     registered_uninstaller::RegisteredUninstaller,windows,
-    storage::Store,
+    storage::{Store,AppContentBaseline},
 };
+use appnest_core::residual_cleanup::{ResidualEvidence,ResidualPreview,observe_residual,apply_residual};
 use std::{path::PathBuf,sync::{Mutex,atomic::{AtomicU64,Ordering}},time::{SystemTime,UNIX_EPOCH}};
 use tauri::{AppHandle,Manager};
 use tauri_plugin_dialog::{DialogExt,MessageDialogButtons};
@@ -24,6 +25,7 @@ struct Selection{
     uninstall_id:Option<String>,
     process:Option<(InstallerProcess,i64)>,
     launch_failure:Option<(i64,String)>,
+    residual:Option<ResidualEvidence>,
 }
 type Preview=(usize,u64,Vec<(String,u64)>);
 type UninstallStatus=(InstallerLaunchAudit,bool);
@@ -120,7 +122,7 @@ pub async fn uninstaller_choose(app:AppHandle)->Result<Option<(String,u64,String
         let state=app.state::<QuarantineUiState>();
         let mut s=state.0.lock().map_err(|_|"uninstall state unavailable")?;
         if s.process.is_some()||s.launch_failure.is_some(){return Err("先刷新正在追踪的卸载器状态".into());}
-        s.uninstaller=None;s.registered=None;
+        s.uninstaller=None;s.registered=None;s.residual=None;
         let Some(file)=app.dialog().file().set_title("选择您确认的官方卸载器 EXE").add_filter("Windows EXE",&["exe"]).blocking_pick_file()else{return Ok(None);};
         let path=file.into_path().map_err(|e|e.to_string())?;
         let candidate=InstallerCandidate::from_explicit_file(&path)?;
@@ -139,7 +141,7 @@ pub async fn uninstaller_choose_registered(app:AppHandle,registration_id:String)
         let state=app.state::<QuarantineUiState>();
         let mut s=state.0.lock().map_err(|_|"uninstall state unavailable")?;
         if s.process.is_some()||s.launch_failure.is_some(){return Err("先刷新正在追踪的卸载器状态".into());}
-        s.uninstaller=None;s.registered=None;
+        s.uninstaller=None;s.registered=None;s.residual=None;
         let r=windows::registered_uninstaller(&id)?;
         let candidate=&r.candidate;
         let display=candidate.path().to_str().ok_or("invalid executable path")?.to_owned();
@@ -198,12 +200,12 @@ pub async fn uninstaller_launch_selected(app:AppHandle)->Result<UninstallStatus,
             // Re-read exact registrations and fingerprint after the native
             // confirmation; changed/reused registration or executable fails closed.
             if windows::registered_uninstaller(&r.registration_id)?!=*r{return Err("登记卸载器或应用身份发生变化，请重新识别".into());}
-            let registered=RegisteredUninstallApp{registration_id:r.registration_id.clone(),app_name:r.app_name.clone(),version:r.version.clone(),sources:r.sources.clone()};
+            let registered=RegisteredUninstallApp{registration_id:r.registration_id.clone(),app_name:r.app_name.clone(),version:r.version.clone(),publisher:Some(r.publisher.clone()),location:Some(r.location.clone()),sources:r.sources.clone()};
             store.prepare_registered_uninstaller_launch(&id,display,candidate.bytes(),&hash,requested,registered).map_err(|e|e.to_string())?;
         }else{
             store.prepare_uninstaller_launch(&id,display,candidate.bytes(),&hash,requested).map_err(|e|e.to_string())?;
         }
-        s.uninstall_id=Some(id.clone());s.uninstaller=None;s.registered=None;s.preview=None;
+        s.uninstall_id=Some(id.clone());s.uninstaller=None;s.registered=None;s.residual=None;s.preview=None;
         match launch_installer(&candidate){
             Ok(process)=>{
                 let pid=process.pid();
@@ -253,5 +255,88 @@ pub async fn uninstaller_poll(app:AppHandle)->Result<Option<UninstallStatus>,Str
             }
         }
         Ok(audit.map(|a|(a,s.process.is_some())))
+    }).await.map_err(|e|e.to_string())?
+}
+
+fn require_old_registration_absent(store:&Store,operation_id:&str)->Result<(),String>{
+    let (app,_)=store.historical_uninstall_app(operation_id).map_err(|e|e.to_string())?;
+    if !windows::registered_uninstall_keys_absent(&app.sources)?{
+        return Err("原登记键仍存在，不能生成关联残留清单".into());
+    }
+    Ok(())
+}
+fn normalized_location(s:&str)->Option<PathBuf>{
+    let value=s.trim().trim_matches('"');
+    let value=value.strip_prefix(r"\\?\").unwrap_or(value).replace('/',"\\").to_lowercase();
+    let p=PathBuf::from(value);
+    if !p.is_absolute()||p.components().any(|c|matches!(c,std::path::Component::ParentDir)){None}else{Some(p)}
+}
+fn guard_residual_scope(store:&Store,operation_id:&str,baseline:&AppContentBaseline)->Result<(),String>{
+    require_old_registration_absent(store,operation_id)?;
+    let root=normalized_location(&baseline.root_display).ok_or("无效残留根目录")?;
+    let report=windows::scan();
+    for app in report.apps{
+        if app.registration_id().as_deref()==Some(baseline.registration_id.as_str()){
+            return Err("应用重新出现在当前登记清单，请停止残留清理".into());
+        }
+        if let Some(location)=normalized_location(&app.location){
+            if location.starts_with(&root)||root.starts_with(&location){
+                return Err("残留目录与当前已登记应用安装位置重叠，继续保护".into());
+            }
+        }
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn uninstaller_residual_baselines(app:AppHandle,operation_id:String)->Result<Vec<AppContentBaseline>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let store=open_store(&app,false)?.ok_or("没有卸载历史")?;
+        require_old_registration_absent(&store,&operation_id)?;
+        store.uninstall_baseline_history(&operation_id).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn uninstaller_residual_preview(app:AppHandle,operation_id:String,capture_id:String)->Result<Option<ResidualPreview>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<QuarantineUiState>();
+        let mut s=state.0.lock().map_err(|_|"uninstall state unavailable")?;
+        s.residual=None;
+        if s.process.is_some()||s.launch_failure.is_some(){return Err("卸载器运行或审计待写，请先刷新状态".into());}
+        let store=open_store(&app,false)?.ok_or("没有卸载历史")?;
+        let baseline=store.uninstall_baseline_metadata(&operation_id,&capture_id).map_err(|e|e.to_string())?;
+        guard_residual_scope(&store,&operation_id,&baseline)?;
+        let msg=format!("只读比较此前明确关联的普通文件内容基线与当前残留文件，完整核验备份和目录身份；原登记已缺失仅为线索，不证明卸载完成或文件独占归属。仅列出与基线完全一致且普通单链接的候选，变更、额外、特殊属性和未核验项继续保护。此步不移动文件。\n\n历史应用：{} {}\n卸载审计：{}\n目录：{}\n基线备份：{}\n\n确认生成残留预览？",
+            baseline.app_name,baseline.version,operation_id,baseline.root_display,PathBuf::from(&baseline.vault_display).join(&baseline.capture_id).display());
+        if !app.dialog().message(msg).title("AppNest 应用残留预览").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Ok(None);}
+        let (_,at)=identifier("residual-preview")?;
+        let evidence=observe_residual(&store,&operation_id,&capture_id,at,|b|guard_residual_scope(&store,&operation_id,b))?;
+        if evidence.baseline()!=&baseline{return Err("历史基线已改变，请重新预览".into());}
+        let result=evidence.summary().clone();s.residual=Some(evidence);
+        Ok(Some(result))
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn uninstaller_residual_apply(app:AppHandle,indices:Vec<usize>)->Result<Option<(usize,String)>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let state=app.state::<QuarantineUiState>();
+        let mut s=state.0.lock().map_err(|_|"uninstall state unavailable")?;
+        let evidence=s.residual.take().ok_or("请先生成新的关联残留预览")?;
+        if s.process.is_some()||s.launch_failure.is_some(){return Err("卸载器运行或审计待写，请先刷新状态".into());}
+        let store=open_store(&app,false)?.ok_or("没有卸载历史")?;
+        let operation=evidence.operation_id();
+        let (id,at)=identifier("appnest-quarantine")?;
+        let selected=evidence.selection(&indices,&id,at)?;
+        guard_residual_scope(&store,operation,evidence.baseline())?;
+        let Some(picked)=app.dialog().file().set_title("选择与残留目录同卷的独立回收库").blocking_pick_folder()else{return Ok(None);};
+        let vault=picked.into_path().map_err(|e|e.to_string())?;
+        let source=PathBuf::from(&evidence.baseline().root_display);
+        let (source,vault)=validate_quarantine_roots(&source,&vault)?;
+        let list=selected.entries.iter().map(|e|format!("{} ({} 字节)",e.relative,e.bytes)).collect::<Vec<_>>().join("\n");
+        let msg=format!("将只尝试同卷隔离您明确选中的 {} 个与基线一致的普通文件；重新核验历史登记、原目录、备份和每个文件指纹。未选、变化、用户数据和未知文件均不自动清除；此清理保留可恢复 payload，不永久删除、不释放同卷空间，也不证明独占归属。确认相关应用及子进程都已关闭。\n\n应用：{}\n源：{}\n回收目录：{}\n\n{}\n\n确认隔离？",
+            selected.entries.len(),evidence.baseline().app_name,source.display(),vault.join(&id).display(),list);
+        if msg.encode_utf16().count()>3600{return Err("确认清单过长，请重新预览并分批操作".into());}
+        if !app.dialog().message(msg).title("AppNest 确认应用残留隔离").buttons(MessageDialogButtons::OkCancel).blocking_show(){return Ok(None);}
+        apply_residual(&store,&evidence,&indices,&vault,&id,at,|b|guard_residual_scope(&store,operation,b))
+            .map(|(n,p)|Some((n,p.display().to_string())))
     }).await.map_err(|e|e.to_string())?
 }

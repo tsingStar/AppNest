@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,onMounted} from "vue";
-import {demo,chooseQuarantineSource,chooseQuarantineVault,chooseQuarantineFiles,applyQuarantine,chooseUninstaller,launchUninstaller,pollUninstaller,chooseRegisteredUninstaller,checkUninstallerRegistration,openWindowsAppsSettings,type App,type QuarantinePreview,type InstallerCandidate,type UninstallerStatus} from "./model";
-const props=defineProps<{app?:App}>();
+import {demo,chooseQuarantineSource,chooseQuarantineVault,chooseQuarantineFiles,applyQuarantine,chooseUninstaller,launchUninstaller,pollUninstaller,chooseRegisteredUninstaller,checkUninstallerRegistration,openWindowsAppsSettings,type App,residualBaselines,residualPreview,residualApply,type ResidualPreview,type AppContentBaseline,type QuarantinePreview,type InstallerCandidate,type UninstallerStatus} from "./model";
+const props=defineProps<{app?:App,auditId?:string}>();
 const registrationId=computed(()=>props.app?.registration_id||"");
 const registeredSelection=ref(false),registrationAbsent=ref<boolean|null>(null);
 const matchingExited=computed(()=>!!registrationId.value&&last.value?.[0].registered_app?.registration_id===registrationId.value&&typeof last.value?.[0].outcome==="object"&&"Exited" in last.value[0].outcome);
@@ -16,6 +16,19 @@ async function checkRegistration(){await run(async()=>{
   registrationAbsent.value=await checkUninstallerRegistration(registrationId.value,last.value[0].operation_id);
 });}
 async function openSettings(){await run(async()=>{await openWindowsAppsSettings();});}
+const residualOperation=ref(""),residualRows=ref<AppContentBaseline[]>([]),residualRoot=ref<ResidualPreview|null>(null),residualIndices=ref<number[]>([]),residualReceipt=ref<[number,string]|null>(null);
+async function loadResiduals(operationId:string){await run(async()=>{
+  residualOperation.value=operationId;residualRows.value=[];residualRoot.value=null;residualIndices.value=[];residualReceipt.value=null;
+  residualRows.value=await residualBaselines(operationId);
+});}
+async function previewResidual(row:AppContentBaseline){await run(async()=>{
+  residualRoot.value=null;residualIndices.value=[];residualReceipt.value=null;
+  residualRoot.value=await residualPreview(residualOperation.value,row.capture_id);
+});}
+async function isolateResidual(){if(blocked.value||!residualRoot.value||!residualIndices.value.length)return;await run(async()=>{
+  const indices=[...residualIndices.value];residualRoot.value=null;residualIndices.value=[];residualReceipt.value=null;
+  residualReceipt.value=await residualApply(indices);
+});}
 const source=ref<string|null>(null),vault=ref<string|null>(null),preview=ref<QuarantinePreview|null>(null);
 const receipt=ref<[number,string]|null>(null),busy=ref(false),error=ref("");
 const uninstaller=ref<InstallerCandidate|null>(null),last=ref<UninstallerStatus|null>(null),refreshRequired=ref(!demo);
@@ -53,7 +66,7 @@ const outcomeText=computed(()=>{
   if("Exited" in o)return "父进程已退出 · 退出码 "+(o.Exited.exit_code??"未知");
   return "启动失败："+o.LaunchFailed.reason;
 });
-onMounted(()=>{if(!demo)void refreshExe();});
+onMounted(async()=>{if(!demo){await refreshExe();if(props.auditId)await loadResiduals(props.auditId);}});
 </script>
 <template>
   <header><h1>卸载与回收站 · 安全隔离</h1></header>
@@ -78,10 +91,32 @@ onMounted(()=>{if(!demo)void refreshExe();});
     <p>{{outcomeText}}</p>
     <p v-if="last">审计：{{last[0].operation_id}}<span v-if="last[0].registered_app"> · 应用：{{last[0].registered_app.app_name}} {{last[0].registered_app.version}}</span></p>
     <button v-if="matchingExited" :disabled="demo||busy||blocked" @click="checkRegistration">检查原卸载登记</button>
+    <button v-if="matchingExited && registrationAbsent===true" :disabled="demo||busy||blocked" @click="last && loadResiduals(last[0].operation_id)">查看关联残留基线</button>
     <p v-if="registrationAbsent===true">原登记键已全部不存在，仅是卸载线索；不代表软件、子进程或数据均已清除。</p>
     <p v-else-if="registrationAbsent===false">仍发现原登记键，暂不能确认卸载状态。</p>
     <p v-if="refreshRequired">请先刷新状态；确认父进程是否已退出或启动操作已取消。</p>
     <p>只记录直接启动的父进程。退出码 0 不证明软件或子进程全部卸载完成，AppNest 不自动清理任何文件。</p>
+  </section>
+  <section v-if="residualOperation">
+    <h2>应用关联残留 · 历史审计</h2>
+    <p>卸载启动审计：{{residualOperation}}。只列出身份及时间相符的卸载前基线。原登记缺失不代表归属或完整卸载；未知、变更和共享数据始终保护。</p>
+    <button :disabled="demo||busy" @click="loadResiduals(residualOperation)">刷新可用基线</button>
+    <p v-if="!residualRows.length">没有符合条件的卸载前内容基线；仍可手动核对并选择普通残留文件。</p>
+    <div v-for="row in residualRows" :key="row.capture_id">
+      <p>{{row.app_name}} {{row.version}} · {{new Date(row.captured_unix*1000).toLocaleString()}}<br/>{{row.root_display}}</p>
+      <button :disabled="demo||busy||blocked" @click="previewResidual(row)">核验并预览关联残留</button>
+    </div>
+    <div v-if="residualRoot">
+      <p>与基线一致 {{residualRoot.matching_total}} · 已缺失 {{residualRoot.missing}} · 保护差异 {{residualRoot.protected_changes}} · 未预览 {{residualRoot.not_previewed}}</p>
+      <p>逐项确认以下普通文件为可隔离的残留；无默认勾选。未选及未知文件不会移动。</p>
+      <p v-if="!residualRoot.candidates.length">没有可隔离候选。</p>
+      <label v-for="([path,bytes],i) in residualRoot.candidates" :key="i" style="display:block;">
+        <input type="checkbox" v-model="residualIndices" :value="i" :disabled="busy||blocked" /> {{path}} · {{bytes}} 字节
+      </label>
+      <button class="blue" :disabled="demo||busy||blocked||!residualIndices.length" @click="isolateResidual">确认隔离所选应用残留</button>
+      <p>选择独立同卷回收库并原生确认实际文件清单后才移动；保留可验证恢复数据和应用历史凭证，不永久删除、不释放同卷空间。</p>
+    </div>
+    <p v-if="residualReceipt">已隔离 {{residualReceipt[0]}} 个明确选择的文件。可验证还原 payload：{{residualReceipt[1]}}</p>
   </section>
   <section>
     <h2>选择范围</h2>

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {onMounted,ref} from "vue";
 import {demo,readAuditOverview,inspectAuditFolder,type AuditOverview,type AuditFolderHint,type InstallerLaunchAudit} from "./model";
+const emit=defineEmits<{residual:[operationId:string]}>();
+function canResidual(a:InstallerLaunchAudit){return !!a.registered_app&&typeof a.outcome==="object"&&"Exited" in a.outcome&&a.outcome.Exited.succeeded;}
 const history=ref<AuditOverview>([[],[],[]]),folder=ref<AuditFolderHint|null>(null),busy=ref(false),error=ref("");
 async function run(task:()=>Promise<void>){if(demo||busy.value)return;busy.value=true;error.value="";try{await task();}catch(e){error.value=String(e);}finally{busy.value=false;}}
 async function refresh(){await run(async()=>{history.value=await readAuditOverview();});}
@@ -29,7 +31,7 @@ onMounted(()=>{if(!demo)void refresh();});
   <h2>安装器 / 卸载器启动审计</h2>
   <p v-if="!history[1].length&&!history[2].length">暂无记录</p>
   <p v-for="a in history[1]" :key="'install-'+a.operation_id">安装 · {{when(a.requested_unix)}} · {{a.installer_display}}<br/>{{launch(a)}}<br/>{{a.operation_id}}</p>
-  <p v-for="a in history[2]" :key="'uninstall-'+a.operation_id">卸载 · {{when(a.requested_unix)}} · {{a.installer_display}}<span v-if="a.registered_app"><br/>应用：{{a.registered_app.app_name}} {{a.registered_app.version}}</span><br/>{{launch(a)}}<br/>{{a.operation_id}}</p>
+  <p v-for="a in history[2]" :key="'uninstall-'+a.operation_id">卸载 · {{when(a.requested_unix)}} · {{a.installer_display}}<span v-if="a.registered_app"><br/>应用：{{a.registered_app.app_name}} {{a.registered_app.version}}</span><br/>{{launch(a)}}<br/>{{a.operation_id}}<br/><button v-if="canResidual(a)" :disabled="demo||busy" @click="emit('residual',a.operation_id)">查看应用残留</button></p>
  </section>
  <section>
   <h2>文件操作审计目录</h2>

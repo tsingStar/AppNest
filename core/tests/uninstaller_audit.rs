@@ -33,7 +33,7 @@ fn standalone_uninstaller_audit_is_durable_and_separate_from_installation(){
 fn registered_uninstaller_audit_persists_exact_application_through_exit(){
     use appnest_core::installer::RegisteredUninstallApp;
     let dir=tempfile::tempdir().unwrap();let db=dir.path().join("uninstall.sqlite");
-    let app=RegisteredUninstallApp{registration_id:"hklm/32/fixture".into(),app_name:"Fixture".into(),version:"1".into(),sources:vec!["hklm/32/fixture".into(),"hklm/64/fixture".into()]};
+    let app=RegisteredUninstallApp{registration_id:"hklm/32/fixture".into(),app_name:"Fixture".into(),version:"1".into(),publisher:Some("Vendor".into()),location:Some("D:\\fixture".into()),sources:vec!["hklm/32/fixture".into(),"hklm/64/fixture".into()]};
     let mut s=Store::open_path(&db).unwrap();
     let mut bad=app.clone();bad.sources.reverse();
     assert!(s.prepare_registered_uninstaller_launch("bad","D:\\fixture\\uninstall.exe",64,&"a".repeat(64),1,bad).is_err());

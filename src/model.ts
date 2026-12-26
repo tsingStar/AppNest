@@ -308,3 +308,18 @@ export async function selectAppBaseline(registrationId:string,captureId:string):
 
 export type BoundResetOutcome={status:"verified"|"incomplete";restored_missing:number;replaced_conflicts:number;protected_extra:number;missing_audit:string|null;conflict_audit:string|null;error:string|null};
 export const applyBoundReset=()=>backupCommand<BoundResetOutcome>("backup_reset_bound");
+
+
+export type ResidualPreview={operation_id:string;capture_id:string;root_display:string;matching_total:number;missing:number;protected_changes:number;not_previewed:number;candidates:[string,number][]};
+export async function residualBaselines(operationId:string):Promise<AppContentBaseline[]>{
+  if(demo)throw new Error("演示模式不能检查卸载历史");
+  return invoke<AppContentBaseline[]>("uninstaller_residual_baselines",{operationId});
+}
+export async function residualPreview(operationId:string,captureId:string):Promise<ResidualPreview|null>{
+  if(demo)throw new Error("演示模式不能预览残留");
+  return invoke<ResidualPreview|null>("uninstaller_residual_preview",{operationId,captureId});
+}
+export async function residualApply(indices:number[]):Promise<[number,string]|null>{
+  if(demo)throw new Error("演示模式不能隔离残留文件");
+  return invoke<[number,string]|null>("uninstaller_residual_apply",{indices});
+}

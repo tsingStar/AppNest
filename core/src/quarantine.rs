@@ -41,6 +41,12 @@ pub fn validate_quarantine_roots(source:&Path,vault:&Path)->Result<(PathBuf,Path
 /// their fresh fingerprints are moved; unknown/unselected resources are untouched.
 pub fn quarantine_selected(source:&Path,vault:&Path,operation_id:&str,at:i64,
     selected:&BackupManifest,max_entries:usize,max_bytes:u64)->Result<(usize,PathBuf),String>{
+    quarantine_selected_with_context(source,vault,operation_id,at,selected,max_entries,max_bytes,None)
+}
+/// Internal caller can persist bounded application/audit linkage before moving.
+pub(crate) fn quarantine_selected_with_context(source:&Path,vault:&Path,operation_id:&str,at:i64,
+    selected:&BackupManifest,max_entries:usize,max_bytes:u64,context:Option<&[u8]>)->Result<(usize,PathBuf),String>{
+    if context.is_some_and(|c|c.is_empty()||c.len()>16*1024){return Err("quarantine context outside bounds".into());}
     validate_capture_id(operation_id)?;
     validate_backup_limits(max_entries,max_bytes)?;
     selected.validate(max_entries,max_bytes)?;
@@ -53,6 +59,8 @@ pub fn quarantine_selected(source:&Path,vault:&Path,operation_id:&str,at:i64,
     for entry in &manifest.entries{
         protect_internal_path(&entry.relative)?;
         for (i,_) in entry.relative.match_indices('/'){parents.insert(&entry.relative[..i]);}
+        #[cfg(windows)]
+        if context.is_some(){crate::migration_metadata::ensure_plain_metadata(&checked_file_path(&source,&entry.relative)?)?;}
         verify_single_entry(&source,entry)?;
     }
     if parents.len()+manifest.entries.len()>max_entries{return Err("quarantine payload entry cap exceeded".into());}
@@ -69,7 +77,10 @@ pub fn quarantine_selected(source:&Path,vault:&Path,operation_id:&str,at:i64,
         let payload=create_new_dir(&audit.join("payload"))?;
         let files=create_new_dir(&payload.join("files"))?;
         write_verified_new(&audit.join("plan.json"),&encoded)?;
+        if let Some(context)=context{write_verified_new(&audit.join("residual-context.json"),context)?;}
         for (index,entry) in manifest.entries.iter().enumerate(){
+            #[cfg(windows)]
+            if context.is_some(){crate::migration_metadata::ensure_plain_metadata(&checked_file_path(&source,&entry.relative)?)?;}
             verify_single_entry(&source,entry)?;
             make_parents(&files,&entry.relative)?;
             let current=checked_file_path(&source,&entry.relative)?;

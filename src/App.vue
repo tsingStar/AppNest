@@ -96,6 +96,7 @@ function localDate(at: number) {
 }
 const managedRegistrationId=ref<string|null>(null);
 const workflowApp=ref<App>();
+const workflowAuditId=ref("");
 const sections = ["资源清单", "运行依赖", "快照预览", "迁移与迁回"];
 async function refresh() {
   busy.value = true;
@@ -123,7 +124,7 @@ function openObservation() {
   current.value = undefined;
 }
 function openBackup(a?:App){workflowApp.value=a;page.value="backup";current.value=undefined;}
-function openQuarantine(a?:App){workflowApp.value=a;page.value="quarantine";current.value=undefined;}
+function openQuarantine(a?:App,auditId=""){workflowApp.value=a;workflowAuditId.value=auditId;page.value="quarantine";current.value=undefined;}
 function openMigration(){workflowApp.value=undefined;page.value="migration";current.value=undefined;}
 function openManaged(a?:App){workflowApp.value=undefined;managedRegistrationId.value=a?.registration_id??null;page.value="managed";current.value=undefined;}
 function openAudit(){workflowApp.value=undefined;page.value="audit";current.value=undefined;}
@@ -227,10 +228,10 @@ function hue(s: string) {
     </section>
     <ObservationPanel v-if="page === 'observation'" />
     <BackupPanel v-else-if="page === 'backup'" :key="workflowApp?.registration_id || 'manual'" :app="workflowApp" @manage="openManaged(workflowApp)" />
-    <QuarantinePanel v-else-if="page === 'quarantine'" :key="workflowApp?.registration_id || 'manual'" :app="workflowApp" />
+    <QuarantinePanel v-else-if="page === 'quarantine'" :key="workflowAuditId || workflowApp?.registration_id || 'manual'" :app="workflowApp" :audit-id="workflowAuditId" />
     <MigrationPanel v-else-if="page === 'migration'" />
     <ManagedPanel v-else-if="page === 'managed'" :apps="data.apps" :initial-registration-id="managedRegistrationId" />
-    <AuditPanel v-else-if="page === 'audit'" />
+    <AuditPanel v-else-if="page === 'audit'" @residual="(id)=>openQuarantine(undefined,id)" />
     <PreferencesPanel v-else-if="page === 'preferences'" />
     <template v-else-if="!current">
       <header>

@@ -975,3 +975,40 @@ test("registered uninstaller discovery is app-scoped, explicit launch, and post-
     assert.ok(calls.every(c=>!c.cmd.startsWith("quarantine_")));
   }finally{await p.close();}
 });
+
+
+test("historical uninstall audit reopens residual preview after app disappears and isolates only explicit indices",async()=>{
+  const p=await browser.newPage({viewport:{width:1000,height:700}});
+  try{
+    await p.addInitScript(()=>{
+      window.isTauri=true;window.__residualCalls=[];
+      const app={registration_id:"hkcu/64/fixture",app_name:"Removed Fixture",version:"1",publisher:"Vendor",location:"D:\\fixture",sources:["hkcu/64/fixture"]};
+      const audit={operation_id:"uninstall-1",installer_display:"D:\\fixture\\uninstall.exe",bytes:2048,sha256:"a".repeat(64),requested_unix:1700000000,registered_app:app,outcome:{Exited:{pid:12,started_unix:1700000001,finished_unix:1700000002,exit_code:0,succeeded:true}}};
+      const baseline={capture_id:"baseline-1",root_id:"root-1",registration_id:app.registration_id,app_name:app.app_name,publisher:app.publisher,location:app.location,version:app.version,root_display:"D:\\fixture",vault_display:"D:\\backup",captured_unix:1699999999,manifest_sha256:"a".repeat(64),files:4,bytes:50};
+      window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+        window.__residualCalls.push({cmd,args});
+        if(cmd==="inventory")return{apps:[],warnings:[]};
+        if(cmd==="audit_overview")return [[],[],[audit]];
+        if(cmd==="uninstaller_poll")return [audit,false];
+        if(cmd==="uninstaller_residual_baselines")return [baseline];
+        if(cmd==="uninstaller_residual_preview")return {operation_id:audit.operation_id,capture_id:baseline.capture_id,root_display:baseline.root_display,matching_total:2,missing:1,protected_changes:1,not_previewed:0,candidates:[["known-a",20],["known-b",30]]};
+        if(cmd==="uninstaller_residual_apply")return [1,"D:\\recycle\\payload"];
+        throw Error("unexpected "+cmd);
+      }};
+    });
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"操作日志",exact:true}).click();
+    await p.getByRole("button",{name:"查看应用残留",exact:true}).click();
+    await p.getByRole("heading",{name:"应用关联残留 · 历史审计",exact:true}).waitFor();
+    await p.getByRole("button",{name:"核验并预览关联残留",exact:true}).click();
+    await p.getByRole("checkbox",{name:/known-a/}).waitFor();
+    assert.ok(await p.getByRole("button",{name:"确认隔离所选应用残留",exact:true}).isDisabled());
+    await p.getByRole("checkbox",{name:/known-b/}).check();
+    await p.getByRole("button",{name:"确认隔离所选应用残留",exact:true}).click();
+    await p.getByText(/已隔离 1 个明确选择的文件/).waitFor();
+    const calls=await p.evaluate(()=>window.__residualCalls);
+    assert.deepEqual(calls.find(c=>c.cmd==="uninstaller_residual_baselines").args,{operationId:"uninstall-1"});
+    assert.deepEqual(calls.find(c=>c.cmd==="uninstaller_residual_preview").args,{operationId:"uninstall-1",captureId:"baseline-1"});
+    assert.deepEqual(calls.find(c=>c.cmd==="uninstaller_residual_apply").args,{indices:[1]});
+  }finally{await p.close();}
+});

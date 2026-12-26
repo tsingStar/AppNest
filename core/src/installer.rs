@@ -148,6 +148,10 @@ pub struct RegisteredUninstallApp {
     pub registration_id:String,
     pub app_name:String,
     pub version:String,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub publisher:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub location:Option<String>,
     pub sources:Vec<String>,
 }
 impl RegisteredUninstallApp {
@@ -160,7 +164,7 @@ impl RegisteredUninstallApp {
                 valid_text(s,1024)&&s==s.to_lowercase()
         };
         if !valid_key(&self.registration_id)||!valid_text(&self.app_name,256)||self.app_name.trim().is_empty()||
-            !valid_text(&self.version,128)||self.sources.is_empty()||self.sources.len()>4||
+            !valid_text(&self.version,128)||self.publisher.as_ref().is_some_and(|v|!valid_text(v,512))||self.location.as_ref().is_some_and(|v|!valid_text(v,1024))||self.sources.is_empty()||self.sources.len()>4||
             self.sources.iter().any(|s|!valid_key(s))||self.sources.windows(2).any(|w|w[0]>=w[1])||
             self.sources.first()!=Some(&self.registration_id){
             return Err("invalid registered uninstall app metadata".into());

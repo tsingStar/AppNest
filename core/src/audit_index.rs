@@ -9,7 +9,7 @@ pub struct AuditFileHint{pub name:String,pub bytes:Option<u64>,pub protected:boo
 #[derive(Debug,Serialize)]
 pub struct AuditFolderHint{pub root_display:String,pub receipts:Vec<AuditFileHint>}
 const NAMES:&[&str]=&[
-    "manifest.json","complete","plan.json","receipt.json","restore_receipt.json","prepared.json",
+    "manifest.json","complete","plan.json","receipt.json","restore_receipt.json","prepared.json","residual-context.json",
     "switch-pending.json","switch-complete.json","switch-error.txt",
     "return-pending.json","return-complete.json","return-error.txt",
     "release-pending.json","release-complete.json","release-error.txt",

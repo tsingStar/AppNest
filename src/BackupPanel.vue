@@ -1,0 +1,60 @@
+<script setup lang="ts">
+import { ref } from "vue";
+import { demo,chooseBackupSource,chooseBackupVault,chooseBackupCapture,chooseRestoreDestination,
+  createContentBackup,verifyContentBackup,restoreContentBackup,type ContentBackupSummary } from "./model";
+const source=ref<string|null>(null), vault=ref<string|null>(null), capture=ref<string|null>(null), destination=ref<string|null>(null);
+const verified=ref<ContentBackupSummary|null>(null), restored=ref<string|null>(null), busy=ref(false), error=ref("");
+async function run(task:()=>Promise<void>){
+  if(busy.value||demo)return;
+  busy.value=true;error.value="";
+  try{await task();}catch(e){error.value=String(e);}finally{busy.value=false;}
+}
+async function pickSource(){await run(async()=>{const value=await chooseBackupSource();if(value!==null)source.value=value;});}
+async function pickVault(){await run(async()=>{const value=await chooseBackupVault();if(value!==null)vault.value=value;});}
+async function pickCapture(){await run(async()=>{const value=await chooseBackupCapture();if(value!==null){capture.value=value;verified.value=null;restored.value=null;}});}
+async function pickDestination(){await run(async()=>{const value=await chooseRestoreDestination();if(value!==null){destination.value=value;restored.value=null;}});}
+async function createBackup(){await run(async()=>{const value=await createContentBackup();verified.value=value;capture.value=value[1];restored.value=null;});}
+async function verify(){await run(async()=>{verified.value=null;restored.value=null;verified.value=await verifyContentBackup();});}
+async function restore(){await run(async()=>{restored.value=null;restored.value=await restoreContentBackup();});}
+</script>
+<template>
+  <header><h1>快照与还原 · 文件内容</h1></header>
+  <p>显式选择目录，实际备份普通文件内容并验证 SHA-256。备份不等于资源归属，也不包含注册表还原、ACL、ADS、空目录或硬链接结构。</p>
+  <p v-if="demo">演示模式不可执行实际备份、验证或还原。</p>
+  <section>
+    <h2>创建内容备份</h2>
+    <p>源目录：{{ source || "尚未选择" }}</p>
+    <p>备份库目录：{{ vault || "尚未选择，优先使用非系统盘" }}</p>
+    <header>
+      <button :disabled="demo||busy" @click="pickSource">选择备份源</button>
+      <button :disabled="demo||busy" @click="pickVault">选择备份库</button>
+      <button class="blue" :disabled="demo||busy||!source||!vault" @click="createBackup">创建内容备份</button>
+    </header>
+    <p>最多 20,000 个条目、4 GiB 文件内容。系统盘空间保留至少 10 GiB，不覆盖已有目录；创建前通过原生对话框确认。</p>
+  </section>
+  <section>
+    <h2>完整性验证</h2>
+    <p>备份目录：{{ capture || "尚未选择" }}</p>
+    <header>
+      <button :disabled="demo||busy" @click="pickCapture">选择已有备份</button>
+      <button :disabled="demo||busy||!capture" @click="verify">验证备份</button>
+    </header>
+    <div v-if="verified">
+      <p>已验证：{{ verified[0] }}</p>
+      <p>{{ verified[2] }} 个文件 · {{ verified[3] }} 字节</p>
+      <p>通过本次完整性复核，不代表文件所有权或自动允许恢复；还原时会再次校验。</p>
+    </div>
+  </section>
+  <section>
+    <h2>还原到新目录</h2>
+    <p>还原目标根：{{ destination || "尚未选择" }}</p>
+    <header>
+      <button :disabled="demo||busy" @click="pickDestination">选择还原目标</button>
+      <button class="blue" :disabled="demo||busy||!verified||!destination" @click="restore">还原到新目录</button>
+    </header>
+    <p>只创建独立的新目录，不修改原位置或覆盖文件。还原前原生确认，失败可能留下未完成新目录。</p>
+    <p v-if="restored">还原成功：{{ restored }}</p>
+  </section>
+  <p v-if="busy">文件操作进行中，请稍候。</p>
+  <p v-if="error" role="alert" class="warning">{{ error }}</p>
+</template>

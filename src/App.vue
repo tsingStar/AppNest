@@ -29,7 +29,8 @@ import {
   type SnapshotRow,
 } from "./model";
 import ObservationPanel from "./ObservationPanel.vue";
-const page = ref<"inventory" | "observation">("inventory"),
+import BackupPanel from "./BackupPanel.vue";
+const page = ref<"inventory" | "observation" | "backup">("inventory"),
   data = ref<Report>({ apps: [], warnings: [] }),
   busy = ref(false),
   failed = ref(false),
@@ -112,6 +113,7 @@ function openObservation() {
   page.value = "observation";
   current.value = undefined;
 }
+function openBackup(){page.value="backup";current.value=undefined;}
 const list = computed(() => {
   const arr = data.value.apps.filter(
     (a) =>
@@ -173,17 +175,21 @@ function hue(s: string) {
       >
         <component :is="icon" />{{ label }}
       </button>
+      <button v-else-if="label === '快照与还原'" :class="{ active: page === 'backup' }" @click="openBackup">
+        <component :is="icon" />{{ label }}
+      </button>
       <button v-else disabled title="基础版暂未开放">
         <component :is="icon" />{{ label }}
       </button></template
     >
-    <footer><ShieldCheck />只读系统 · AppNest 元数据数据库 · v0.1</footer>
+    <footer><ShieldCheck />显式确认 · 不自动删除 · v0.1</footer>
   </aside>
   <main>
     <div class="mode">
-      {{ demo ? "演示数据 · 未读取本机" : "只读系统 · AppNest 元数据数据库" }}
+      {{ demo ? "演示数据 · 未读取本机" : "本机模式 · 受控文件操作" }}
     </div>
     <ObservationPanel v-if="page === 'observation'" />
+    <BackupPanel v-else-if="page === 'backup'" />
     <template v-else-if="!current">
       <header>
         <h1>全部应用</h1>

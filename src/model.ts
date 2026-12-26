@@ -206,6 +206,18 @@ export async function captureRegistrationAfter(): Promise<RegistrationObservatio
   if (demo) throw new Error("演示模式不可扫描登记");
   return invoke<RegistrationObservationSummary>("registration_observation_after");
 }
+export type ContentBackupSummary = [string,string,number,number];
+async function backupCommand<T>(command:string):Promise<T>{
+  if(demo)throw new Error("演示模式不可操作真实文件");
+  return invoke<T>(command);
+}
+export const chooseBackupSource=()=>backupCommand<string|null>("backup_choose_source");
+export const chooseBackupVault=()=>backupCommand<string|null>("backup_choose_vault");
+export const chooseBackupCapture=()=>backupCommand<string|null>("backup_choose_capture");
+export const chooseRestoreDestination=()=>backupCommand<string|null>("backup_choose_restore_destination");
+export const createContentBackup=()=>backupCommand<ContentBackupSummary>("backup_create");
+export const verifyContentBackup=()=>backupCommand<ContentBackupSummary>("backup_verify");
+export const restoreContentBackup=()=>backupCommand<string>("backup_restore");
 export function size(k?: number | null) {
   if (k == null) return "未知";
   if (k < 1024) return k + " KB";

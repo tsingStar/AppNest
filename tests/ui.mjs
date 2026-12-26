@@ -283,3 +283,63 @@ test("optional registration evidence uses only native confirmation commands", as
     assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
   }finally{await p.close();}
 });
+
+test("content backup demo cannot perform real file operations", async()=>{
+  const p=await pageFor();
+  await p.locator("aside").getByRole("button",{name:"快照与还原",exact:true}).click();
+  for(const name of ["选择备份源","选择备份库","创建内容备份","选择已有备份","验证备份","选择还原目标","还原到新目录"]){
+    assert.ok(await p.getByRole("button",{name,exact:true}).isDisabled());
+  }
+  await p.close();
+});
+
+test("content backup desktop actions use native-only selection and explicit operations", async()=>{
+  const p=await browser.newPage({viewport:{width:1100,height:800}});
+  p.setDefaultTimeout(15000);
+  await p.addInitScript(()=>{
+    window.isTauri=true;window.__backupCalls=[];
+    const result=["fixture1","D:\\vault\\fixture1",2,10];
+    let sourcePicks=0,creates=0,verifies=0,restores=0;
+    window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+      if(cmd==="inventory")return {apps:[],warnings:[]};
+      window.__backupCalls.push({cmd,args});
+      if(cmd==="backup_choose_source")return ++sourcePicks===1?null:"D:\\source";
+      if(cmd==="backup_choose_vault")return "D:\\vault";
+      if(cmd==="backup_create"){if(++creates===1)throw Error("用户取消");return result;}
+      if(cmd==="backup_choose_capture")return result[1];
+      if(cmd==="backup_verify"){if(++verifies===1)throw Error("校验失败");return result;}
+      if(cmd==="backup_choose_restore_destination")return "D:\\restore";
+      if(cmd==="backup_restore"){if(++restores===1)throw Error("用户取消还原");return "D:\\restore\\restore1\\files";}
+      throw Error("unexpected "+cmd);
+    }};
+  });
+  try{
+    await p.goto(server.resolvedUrls.local[0],{waitUntil:"domcontentloaded",timeout:60000});
+    await p.locator("aside").getByRole("button",{name:"快照与还原",exact:true}).click();
+    const button=name=>p.getByRole("button",{name,exact:true});
+    await button("选择备份源").click();
+    assert.ok(await button("创建内容备份").isDisabled());
+    await button("选择备份源").click();await button("选择备份库").click();
+    await p.getByText("备份库目录：D:\\vault",{exact:true}).waitFor();
+    await button("创建内容备份").click();
+    await p.getByRole("alert").filter({hasText:"用户取消"}).waitFor();
+    await button("创建内容备份").click();
+    await p.getByText("已验证：fixture1",{exact:true}).waitFor();
+    await button("选择已有备份").click();
+    await button("选择还原目标").click();
+    assert.ok(await button("还原到新目录").isDisabled());
+    await button("验证备份").click();
+    await p.getByRole("alert").filter({hasText:"校验失败"}).waitFor();
+    assert.ok(await button("还原到新目录").isDisabled());
+    await button("验证备份").click();
+    await p.getByText("已验证：fixture1",{exact:true}).waitFor();
+    await button("还原到新目录").click();
+    await p.getByRole("alert").filter({hasText:"用户取消还原"}).waitFor();
+    await button("还原到新目录").click();
+    await p.getByText("还原成功：D:\\restore\\restore1\\files",{exact:true}).waitFor();
+    const calls=await p.evaluate(()=>window.__backupCalls);
+    assert.ok(calls.every(c=>Object.keys(c.args??{}).length===0));
+    assert.equal(calls.filter(c=>c.cmd==="backup_create").length,2);
+    assert.equal(calls.filter(c=>c.cmd==="backup_restore").length,2);
+  }finally{await p.close();}
+});
